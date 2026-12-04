@@ -1,0 +1,7 @@
+Interface Bancada Etapa 06 — Integração USB Etapa 01
+Versão: 06 + USB 01 (software, 2026-11-16)
+Base: Interface_Bancada_Etapa_06(2).zip
+Firmware de referência: V0.17.1 R1 — LittleFS interno (não modificado)
+Escopo novo: COM/Serial 115200, IDENTIFICAR, STATUS, sessão, JSON v2, timeouts, logs e desconexão.
+Fora do escopo: aquisição, calibração/tara enviada ao ESP, histórico real, exclusões, LoRa e ignição.
+Estado: IMPLEMENTADO E TESTADO EM SOFTWARE COM SIMULAÇÃO; PENDENTE VALIDAÇÃO FÍSICA.

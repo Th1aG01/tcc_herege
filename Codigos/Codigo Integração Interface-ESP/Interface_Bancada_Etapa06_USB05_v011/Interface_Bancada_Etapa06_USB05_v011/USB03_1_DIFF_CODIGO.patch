@@ -1,0 +1,215 @@
+--- USB03_v01/comunicacao_usb.py
++++ USB03_v011/comunicacao_usb.py
+@@ -98,8 +98,16 @@
+     motivo = permitir_operacao(status, "INICIAR")
+     if motivo:
+         return motivo
+-    if status.get("calibracao", {}).get("pronta_para_uso") is not True:
+-        return "Configure coeficiente e realize TARA antes de iniciar"
++    calibracao, tara = status["calibracao"], status["tara"]
++    # Confirma cada pré-condição do STATUS, sem confiar apenas no resumo agregado.
++    if calibracao.get("configurada") is not True:
++        return "Configure um coeficiente no ESP32 antes de iniciar"
++    if calibracao.get("valida") is not True:
++        return "O coeficiente no ESP32 não está validado operacionalmente"
++    if tara.get("pronta") is not True:
++        return "Execute a TARA e aguarde sua conclusão antes de iniciar"
++    if calibracao.get("pronta_para_uso") is not True:
++        return "Calibração e tara ainda não estão prontas no ESP32"
+     if status.get("sensor", {}).get("respondendo") is not True:
+         return "HX711 não responde"
+     if status.get("armazenamento", {}).get("pronto") is not True:
+--- USB03_v01/main.py
++++ USB03_v011/main.py
+@@ -22,7 +22,7 @@
+ from aquisicao_usb import AmostrasAoVivo, validar_metadados, validar_encerramento
+ 
+ 
+-VERSAO = "06 / USB 03"
++VERSAO = "06 / USB 03.1"
+ 
+ 
+ def formatar_tempo(segundos):
+@@ -128,6 +128,8 @@
+         self.usb_perfil_em_envio = None
+         self.usb_calibracao_texto = tk.StringVar(
+             self, value="Calibração ESP32: aguardando conexão. Valores locais não foram enviados.")
++        self.inicio_bloqueio_texto = tk.StringVar(
++            self, value="Início bloqueado: aguardando STATUS do ESP32.")
+         self._conexoes = {"USB": "desconectado", "LoRa": "desconectado"}
+ 
+         familias = set(font.families(self))
+@@ -426,6 +428,11 @@
+             command=self._parar_teste, state="disabled",
+         )
+         self.botao_parar.grid(row=0, column=1, sticky="ew", padx=(4, 0))
++        self.rotulo_condicao_inicio = ttk.Label(
++            linha_execucao, textvariable=self.inicio_bloqueio_texto,
++            style="Discreto.TLabel", wraplength=315, justify="left")
++        self.rotulo_condicao_inicio.grid(row=1, column=0, columnspan=2,
++                                        sticky="ew", pady=(5, 0))
+         self.moldura_motor = tk.Frame(painel, bd=0, padx=2, pady=2)
+         self.moldura_motor.grid(row=14, column=0, sticky="ew", pady=(12, 0))
+         self.botao_motor = ttk.Button(
+@@ -575,6 +582,8 @@
+         self.botao_aplicar_coeficiente.state(["!disabled"] if pode_configurar else ["disabled"])
+         self.botao_consultar_calibracao.state(["!disabled"] if livre else ["disabled"])
+         self.botao_tara.state(["!disabled"] if pode_tara else ["disabled"])
++        # Inclui o bloqueio visual do início assim que começa calibração/tara.
++        self._atualizar_controles_ensaio()
+ 
+     def _atualizar_calibracao_usb(self, status):
+         calibracao, tara = status.get("calibracao", {}), status.get("tara", {})
+@@ -653,13 +662,24 @@
+         self.comunicacao_usb.executar_tara()
+ 
+     def _atualizar_controles_ensaio(self):
++        motivo = permitir_inicio(self.usb_status_real)
+         pode_iniciar = (self.usb_pronto and self.usb_operacao_pendente is None
+-                        and self.usb_aquisicao_estado == "parado"
+-                        and permitir_inicio(self.usb_status_real) is None)
++                        and self.usb_aquisicao_estado == "parado" and motivo is None)
+         pode_finalizar = (self.usb_pronto and self.usb_operacao_pendente is None
+                           and self.usb_aquisicao_estado == "ativo")
+         self.botao_iniciar.state(["!disabled"] if pode_iniciar else ["disabled"])
+         self.botao_parar.state(["!disabled"] if pode_finalizar else ["disabled"])
++        if pode_iniciar:
++            texto = "Início liberado operacionalmente (calibração física não verificada)."
++        elif not self.usb_pronto:
++            texto = "Início bloqueado: conecte o ESP32 e aguarde STATUS."
++        elif self.usb_operacao_pendente is not None:
++            texto = "Início bloqueado: aguarde calibração/tara ou consulta em andamento."
++        elif self.usb_aquisicao_estado != "parado":
++            texto = "Início bloqueado: ensaio em andamento ou estado incerto."
++        else:
++            texto = f"Início bloqueado: {motivo}."
++        self.inicio_bloqueio_texto.set(texto)
+ 
+     def _estado_ensaio_incerto(self, motivo):
+         if self.usb_aquisicao_estado in ("solicitado", "preparando", "ativo", "finalizando", "incerto"):
+--- USB03_v01/test_gui_usb03.py
++++ USB03_v011/test_gui_usb03.py
+@@ -54,6 +54,10 @@
+         self.falsa.amostra(2, 250, -0.5)
+         self.aguardar(lambda: len(self.app.amostras_usb.registros) == 2)
+         self.assertEqual(self.app.tempo_texto.get(), "00:00.2")
++        # O teste desenha manualmente: cancela primeiro o after agendado.
++        if self.app._grafico_after is not None:
++            self.app.after_cancel(self.app._grafico_after)
++            self.app._grafico_after = None
+         self.app._desenhar_grafico_usb()
+         self.assertTrue(self.app.canvas_grafico.find_withtag("dados"))
+         self.app.tema.set("claro")
+@@ -97,5 +101,59 @@
+         self.assertTrue(self.app.em_teste)
+ 
+ 
++    def test_inicio_bloqueado_ate_calibracao_e_tara_confirmadas(self):
++        self.falsa.configurada = False
++        self.falsa.tara_pronta = False
++        self.conectar()
++        self.assertIn("disabled", self.app.botao_iniciar.state())
++        self.assertIn("Configure", self.app.inicio_bloqueio_texto.get())
++        self.app._iniciar_teste()  # Mesmo acionamento programático não envia INICIAR.
++        self.assertNotIn("INICIAR", [p["comando"] for p in self.falsa.tx])
++
++        perfil = self.app.banco_perfis.salvar({"nome": "teste bloqueio", "coeficiente": "1000", "unidade": "kgf"})
++        self.app.carregar_perfil(perfil)
++        self.app._aplicar_calibracao_usb()
++        self.aguardar(lambda: self.falsa.configurada and self.app.usb_operacao_pendente is None)
++        self.assertIn("disabled", self.app.botao_iniciar.state())
++        self.assertIn("TARA", self.app.inicio_bloqueio_texto.get())
++        self.falsa.tara_terminal = "concluido"
++        self.app._executar_tara_usb()
++        self.aguardar(lambda: self.app.usb_operacao_pendente is None and
++                      self.app.usb_status_real["tara"]["pronta"] is True)
++        self.assertNotIn("disabled", self.app.botao_iniciar.state())
++        self.assertIn("operacionalmente", self.app.inicio_bloqueio_texto.get())
++        self.assertNotIn("INICIAR", [p["comando"] for p in self.falsa.tx])
++
++    def test_inicio_bloqueado_imediatamente_ao_reconfigurar(self):
++        self.conectar()  # mock inicia com coeficiente/tara operacionais
++        self.assertNotIn("disabled", self.app.botao_iniciar.state())
++        perfil = self.app.banco_perfis.salvar({"nome": "novo teste", "coeficiente": "400", "unidade": "kgf"})
++        self.app.carregar_perfil(perfil)
++        self.app._aplicar_calibracao_usb()
++        self.assertIn("disabled", self.app.botao_iniciar.state())
++        self.assertIn("aguarde", self.app.inicio_bloqueio_texto.get())
++        self.aguardar(lambda: self.app.usb_operacao_pendente is None and
++                      self.app.usb_status_real["calibracao"]["coeficiente"] == 400)
++        self.assertIn("disabled", self.app.botao_iniciar.state())
++        self.assertFalse(self.app.usb_status_real["tara"]["pronta"])
++
++    def test_inicio_bloqueado_apos_reboot_sem_calibracao(self):
++        self.conectar()
++        self.assertNotIn("disabled", self.app.botao_iniciar.state())
++        self.app._desconectar_usb()
++        self.aguardar(lambda: not self.app.usb_pronto)
++        self.assertIn("disabled", self.app.botao_iniciar.state())
++        self.falsa.fechada = False
++        self.falsa.session = "0A0B0C0D0E0F0001"
++        self.falsa.configurada = False
++        self.falsa.tara_pronta = False
++        self.app._conectar_usb()
++        self.aguardar(lambda: self.app.usb_pronto and
++                      self.app.usb_status_real["calibracao"]["configurada"] is False)
++        self.assertIn("disabled", self.app.botao_iniciar.state())
++        self.app._iniciar_teste()
++        self.assertNotIn("INICIAR", [p["comando"] for p in self.falsa.tx])
++
++
+ if __name__ == "__main__":
+     unittest.main()
+--- USB03_v01/test_usb03.py
++++ USB03_v011/test_usb03.py
+@@ -8,7 +8,7 @@
+ 
+ from aquisicao_usb import (AmostrasAoVivo, validar_encerramento,
+                            validar_metadados, dados_ensaio)
+-from comunicacao_usb import ComunicacaoUSB
++from comunicacao_usb import ComunicacaoUSB, permitir_inicio
+ from test_usb02 import PortaCalibracao
+ 
+ 
+@@ -31,6 +31,13 @@
+         self.contagem = 0
+         self.duracao = 0
+         self.fechamento = False
++
++    def _cal(self):
++        estado = super()._cal()
++        # Espelha o campo valida presente no firmware real V0.17.1 R1.
++        estado["valida"] = (self.configurada and math.isfinite(self.coeficiente)
++                             and self.coeficiente != 0)
++        return estado
+ 
+     def resumo(self):
+         return {"id": self.ensaio_id, "solicitacao_id": self.id_inicio or 0,
+@@ -132,6 +139,27 @@
+         self.esperar(svc, "status")
+         return svc
+ 
++    def test_trava_estrita_do_inicio_por_estado_real(self):
++        porta = PortaEnsaio()
++        status = {"estado": "OCIOSO", "aquisicao": {"ativa": False, "preparando": False},
++                  "sensor": {"respondendo": True}, "calibracao": porta._cal(),
++                  "tara": porta._tara(), "armazenamento": {"pronto": True},
++                  "radio": {"envio_gravado": False}, "catalogo": {"ocupado": False}}
++        self.assertIsNone(permitir_inicio(status))
++        for campo, subcampo, valor in (("calibracao", "configurada", False),
++                                       ("calibracao", "valida", False),
++                                       ("calibracao", "pronta_para_uso", False),
++                                       ("tara", "pronta", False),
++                                       ("sensor", "respondendo", False),
++                                       ("armazenamento", "pronto", False)):
++            with self.subTest(campo=campo, subcampo=subcampo):
++                alterado = {**status, campo: {**status[campo], subcampo: valor}}
++                self.assertIsNotNone(permitir_inicio(alterado))
++        sem_validade = {**status, "calibracao": {k: v for k, v in status["calibracao"].items()
++                                                   if k != "valida"}}
++        self.assertIsNotNone(permitir_inicio(sem_validade))
++        self.assertIsNotNone(permitir_inicio(None))
++
+     def test_metadados_limites_utf8_data_e_envelope(self):
+         valido = validar_metadados({"nome": "á"*24, "data": "2024-02-29", "observacoes": "linha\ntexto"})
+         self.assertEqual(len(valido["nome"].encode()), 48)

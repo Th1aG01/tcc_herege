@@ -1,0 +1,57 @@
+CAL 01B — execução efetiva em 17/11/2026
+Ambiente: Linux, Python 3, g++ disponível; sem ArduinoJson e sem toolchain ESP32.
+
+1) python3 -m unittest -v validacao_nativa.test_cal01b_static
+Resultado: 15/15 APROVADOS. Testes ESTÁTICOS; não executam C++.
+
+2) python3 -m py_compile validacao_nativa/run_tests.py
+Resultado: OK (sintaxe do executor Python).
+
+3) g++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie -Ivalidacao_nativa/mocks validacao_nativa/test_firmware.cpp -o validacao_nativa/test_firmware
+Resultado: FALHA DE AMBIENTE, sem compilação: ArduinoJson.h ausente.
+
+4) python3 validacao_nativa/run_tests.py
+NÃO EXECUTADO, pois test_firmware não foi compilado. Nenhum dos 141+33 cenários foi reexecutado na EXP1.
+
+5) arduino-cli / idf.py
+NÃO DISPONÍVEL, compilação para ESP32 não realizada.
+
+6) Sem gravação na placa, HX711 real, massa de referência, ignição ou integração Python.
+
+A seguir são reproduzidas as saídas reais das verificações 1, 3 e 5.
+
+=== RESULTADO SUITE ESTATICA ===
+test_apenas_um_ramo_consume_conversao (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_apenas_um_ramo_consume_conversao) ... ok
+test_cabecalhos_armazenamento_radio_imutaveis (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_cabecalhos_armazenamento_radio_imutaveis) ... ok
+test_captura_nao_emite_amostra_de_ensaio (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_captura_nao_emite_amostra_de_ensaio) ... ok
+test_comandos_exatamente_os_autorizados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_comandos_exatamente_os_autorizados) ... ok
+test_formato_documento_imutavel (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_formato_documento_imutavel) ... ok
+test_limite_json_ilustrativo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_limite_json_ilustrativo) ... ok
+test_pinos_inalterados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_pinos_inalterados) ... ok
+test_protecao_retencao_terminais (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_protecao_retencao_terminais) ... ok
+test_protocolo_lora_documento_imutavel (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_protocolo_lora_documento_imutavel) ... ok
+test_quantidade_limites_tempo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_quantidade_limites_tempo) ... ok
+test_retentativa_e_identidade (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_retentativa_e_identidade) ... ok
+test_sem_persistencia_nas_novas_rotinas (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_sem_persistencia_nas_novas_rotinas) ... ok
+test_testes_legados_preservados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_testes_legados_preservados) ... ok
+test_versao_experimental_e_protocolo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_versao_experimental_e_protocolo) ... ok
+test_zip_origem_hash_conferido (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_zip_origem_hash_conferido) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.008s
+
+OK
+Exemplo JSON Python maximo: 914 bytes (NAO ArduinoJson)
+SUITE ESTATICA EXIT=0
+
+=== TENTATIVA COMPILACAO NATIVA ===
+In file included from validacao_nativa/test_firmware.cpp:6:
+validacao_nativa/../Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino:10:10: fatal error: ArduinoJson.h: No such file or directory
+   10 | #include <ArduinoJson.h> // ArduinoJson 7.x
+      |          ^~~~~~~~~~~~~~~
+compilation terminated.
+COMPILACAO NATIVA EXIT=1
+
+=== DISPONIBILIDADE TOOLCHAIN ESP32 ===
+arduino-cli EXIT=1
+idf.py EXIT=1

@@ -1,0 +1,49 @@
+PS C:\easyeda-data\projects\tcc_herege\CODIGOS\Codigos para Diagnostico de problemas\KIT_LEITURA_SOMENTE_R1_CAL01B_EXP2_v1> powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\01_IDENTIFICAR_E_LER_TABELA.ps1" -Porta COM3
+REQUISITOS: ignicao fisicamente desconectada, sem motor, ESP32 ocioso, Monitor Serial/GUI fechados.
+Digite CONFIRMO_IGNICAO_DESCONECTADA para autorizar leituras nesta sessao: CONFIRMO_IGNICAO_DESCONECTADA
+esptool v5.3.1
+Serial port COM3:
+Connecting.............................
+Connected to ESP32 on COM3:
+Chip type:          ESP32-D0WD-V3 (revision v3.1)
+Features:           Wi-Fi, BT, Dual Core + LP Core, 240MHz, Vref calibration in eFuse, Coding Scheme None
+Crystal frequency:  40MHz
+MAC:                f0:24:f9:57:4f:c8
+
+Uploading stub flasher...
+Running stub flasher...
+Stub flasher running.
+
+Flash Memory Information:
+=========================
+Manufacturer: 85
+Device: 2016
+Detected flash size: 4MB
+Flash voltage set by a strapping pin: 3.3V
+
+Hard resetting via RTS pin...
+esptool v5.3.1
+Connected to ESP32 on COM3:
+Chip type:          ESP32-D0WD-V3 (revision v3.1)
+Features:           Wi-Fi, BT, Dual Core + LP Core, 240MHz, Vref calibration in eFuse, Coding Scheme None
+Crystal frequency:  40MHz
+MAC:                f0:24:f9:57:4f:c8
+
+Stub flasher running.
+
+Configuring flash size...
+Read 4096 bytes from 0x00008000 in 0.4 seconds (86.3 kbit/s) to 'C:\easyeda-data\projects\tcc_herege\CODIGOS\Codigos para Diagnostico de problemas\KIT_LEITURA_SOMENTE_R1_CAL01B_EXP2_v1\EVIDENCIAS_PRIVADAS_R1\tabela_particoes_R1_0x8000.bin'.
+
+Hard resetting via RTS pin...
+MODO: verificacao preliminar da tabela (4096 bytes)
+TABELA: SHA256=f3134b747fef242287f33aa0be8a5008958132e0c7611f5bc5bb917c02c9e397 | MD5=VALIDO
+PARTICAO nvs tipo=0x01/0x02 offset=0x009000 tamanho=0x005000 flags=0x0
+PARTICAO otadata tipo=0x01/0x00 offset=0x00E000 tamanho=0x002000 flags=0x0
+PARTICAO app0 tipo=0x00/0x10 offset=0x010000 tamanho=0x140000 flags=0x0
+PARTICAO app1 tipo=0x00/0x11 offset=0x150000 tamanho=0x140000 flags=0x0
+PARTICAO spiffs tipo=0x01/0x82 offset=0x290000 tamanho=0x160000 flags=0x0
+PARTICAO coredump tipo=0x01/0x03 offset=0x3F0000 tamanho=0x010000 flags=0x0
+RESULTADO_LAYOUT=COINCIDENTE
+PENDENTE: backup integral e leitura independente LittleFS
+FASE 1 APROVADA. Nao executar fase 2 se houver qualquer inconsistencia nao esclarecida.
+Compartilhe somente o texto da verificacao, sem enviar o arquivo .bin.

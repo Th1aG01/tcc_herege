@@ -1,0 +1,27 @@
+USB 06 v0.1.0 — RESULTADOS REEXECUTADOS
+Data: 17/11/2026
+Ambiente: Linux / Python 3.13.5 / Tkinter Xvfb / openpyxl 3.1.5
+Hardware físico: não disponível; porta USB mockada
+Observação: pyserial não instalado neste contêiner; testes mockados não o importam
+
+$ python -m unittest -q test_usb01.py test_usb02.py test_usb03.py test_usb04.py test_usb05.py test_usb05_grafico.py test_usb06.py
+Exit code: 0
+
+----------------------------------------------------------------------
+Ran 67 tests in 4.510s
+
+OK
+
+$ xvfb-run -a python -m unittest -q test_gui_usb02.py test_gui_usb03.py test_gui_usb04.py test_gui_usb05.py test_gui_usb05_layout.py test_gui_usb06.py
+Exit code: 0
+
+----------------------------------------------------------------------
+Ran 24 tests in 7.425s
+
+OK
+
+$ python -m compileall -q .
+Exit code: 0
+
+
+

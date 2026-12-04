@@ -1,0 +1,16 @@
+{
+  "versao": 1,
+  "perfis": [
+    {
+      "identificador": "50567f423a624573906dea5c5ef6bf26",
+      "nome": "REFERENCIA_20KG_K1",
+      "celula": "Célula de teste 20 kg",
+      "capacidade_kgf": 20.0,
+      "coeficiente": 1.0,
+      "offset": null,
+      "unidade": "kgf",
+      "observacoes": "Perfil provisório. Apenas contagens HX711. Não calibrado fisicamente.",
+      "salvo_em": "2026-11-17T15:07:45-03:00"
+    }
+  ]
+}

@@ -1,0 +1,353 @@
+--- EXP1/Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino
++++ EXP2/Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino
+@@ -13,7 +13,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
+-const char *VERSAO_FIRMWARE = "0.17.2-CAL01B-EXP1";
++const char *VERSAO_FIRMWARE = "0.17.2-CAL01B-EXP2";
+ const int VERSAO_PROTOCOLO = 2;
+ 
+ // Pinagem e configuracao de radio preservadas da V0.9 anexada.
+@@ -1110,7 +1110,7 @@
+   }
+   for (size_t i = 0; i < nome.size(); i++) {
+     char c = nome.c_str()[i];
+-    if ((c < 'A' || c > 'Z') && c != '_') {
++    if ((c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_') {
+       emitirErro("COMANDO_INVALIDO", "USB", "Use nome em maiusculas, sem atalhos."); return;
+     }
+   }
+--- EXP1/validacao_nativa/test_firmware.cpp
++++ EXP2/validacao_nativa/test_firmware.cpp
+@@ -223,7 +223,8 @@
+     cmd(1,"COLETAR_HX711_BRUTO");CHECK(!coletaHX.ativo&&count("codigo","HX711_INDISPONIVEL")==1);
+   }else if(test=="hx_replay") {
+     celula.remaining=5;command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
+-    for(int i=0;i<5;i++)loop();CHECK(!coletaHX.ativo&&celula.remaining==0);
++    for(int i=0;i<5;i++){ loop(); }
++    CHECK(!coletaHX.ativo&&celula.remaining==0);
+     Serial.output.clear();command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
+     CHECK(last("resposta")["fase"]=="aceito"&&last("evento")["fase"]=="concluido");
+     CHECK(!coletaHX.ativo&&celula.remaining==0);
+@@ -240,30 +241,48 @@
+   }else if(test=="hx_parametros") {
+     for(std::string q:{"0","4","33","-1","5.5","true","\"12\"","null","4294967296"})
+       command(1,"COLETAR_HX711_BRUTO","\"quantidade\":"+q);
+-    CHECK(!coletaHX.ativo&&count("codigo","PARAMETRO_INVALIDO")==9);
++    // O validador de envelope rejeita true/null como JSON_INVALIDO; os demais sao PARAMETRO_INVALIDO.
++    CHECK(!coletaHX.ativo&&count("codigo","PARAMETRO_INVALIDO")==7&&count("codigo","JSON_INVALIDO")==2);
+     cmd(2,"COLETAR_HX711_BRUTO");CHECK(coletaHX.ativo);
+     for(std::string q:{"0","-1","1.5","null","\"1\""})
+       command(3,"CANCELAR_COLETA_HX711","\"coleta_id\":"+q);
+-    CHECK(coletaHX.ativo&&count("codigo","PARAMETRO_INVALIDO")==14);
++    CHECK(coletaHX.ativo&&count("codigo","PARAMETRO_INVALIDO")==11&&count("codigo","JSON_INVALIDO")==3);
+   }else if(test=="hx_sessao") {
+     auto s=request(1,"COLETAR_HX711_BRUTO");s.replace(s.find(sessao),16,"0000000000000000");input(s);
+     CHECK(!coletaHX.ativo&&count("codigo","SESSAO_INVALIDA")==1);
++    // A correcao lexical permite digitos; nomes inexistentes ou minusculos continuam rejeitados.
++    cmd(2,"COMANDO711");CHECK(count("codigo","COMANDO_DESCONHECIDO")==1);
++    cmd(3,"coletar_hx711_bruto");CHECK(count("codigo","COMANDO_INVALIDO")==1);
+   }else if(test=="hx_status_tamanho") {
+     cmd(1,"COLETAR_HX711_BRUTO");cmd(2,"STATUS");
+     auto d=last("resposta");CHECK(d["estado"]=="COLETANDO_HX711");
+     for(auto&m:messages())if(m["tipo"]=="resposta"){
+       std::string line;serializeJson(m,line);CHECK(line.size()<RESPOSTA_MAX);
++      if(m["comando"]=="STATUS") std::cerr<<"TAMANHO_STATUS_HX_BYTES="<<line.size()<<"\n";
+     }
+   }else if(test=="hx_terminal_tamanho") {
+     fakeMillis=0xFFFFFF00UL;ultimaLeituraHX=fakeMillis;
+-    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":32");
+-    for(int i=0;i<32;i++){celula.value=-8388608L;loop();}
++    command(4294967295U,"COLETAR_HX711_BRUTO","\"quantidade\":32");
++    for(int i=0;i<32;i++){fakeMillis+=249;celula.value=-8388608L;loop();}
+     auto d=last("evento");CHECK(d["fase"]=="concluido"&&d["leituras_brutas"].as<JsonArray>().size()==32);
+     std::string line;serializeJson(d,line);CHECK(line.size()<RESPOSTA_MAX);
++    std::cerr<<"TAMANHO_TERMINAL_32_BYTES="<<line.size()<<"\n";
+   }else if(test=="hx_fila_bloqueada") {
+     cmd(1,"COLETAR_HX711_BRUTO");
+     Serial.capacidadeTX=0;
+-    CHECK(enfileirar(std::string(8000,'X').c_str()));
++    // O congestionamento e sintetico, mas todas as linhas precisam ser JSON valido.
++    // O preenchimento nao representa uma operacao normal de emissao do firmware.
++    std::string preenchimento;
++    for (int i=0; i<8; ++i) {
++      JsonDocument aviso;
++      aviso["protocolo"]=2; aviso["tipo"]="aviso"; aviso["codigo"]="FILA_TESTE";
++      aviso["texto"]=std::string(920, 'X');
++      std::string linha; serializeJson(aviso, linha);
++      if (!preenchimento.empty()) preenchimento += '\n';
++      preenchimento += linha;
++    }
++    CHECK(preenchimento.size()>TX_MAX-600&&preenchimento.size()<TX_MAX-1);
++    CHECK(enfileirar(preenchimento.c_str()));
+     for(int i=0;i<12;i++)loop();
+     CHECK(!coletaHX.ativo&&coletaHX.terminalAguardando);
+     CHECK(registros[buscarRegistro(1)].pendente&&registros[buscarRegistro(1)].conclusao[0]);
+@@ -280,7 +299,8 @@
+     for(int i=0;i<5;i++)loop();
+     command(2,"COLETAR_HX711_BRUTO","\"quantidade\":5");
+     CHECK(coletaHX.ativo&&coletaHX.id==2);
+-    for(int i=0;i<5;i++)loop();CHECK(!coletaHX.ativo);
++    for(int i=0;i<5;i++){ loop(); }
++    CHECK(!coletaHX.ativo);
+     CHECK(count("codigo","COLETA_HX711_CONCLUIDA")==2);
+   }else if(test=="hx_erro_parametro_id") {
+     command(1,"CANCELAR_COLETA_HX711","\"coleta_id\":1");
+@@ -290,7 +310,7 @@
+   }else if(test=="identidade"){
+ 
+     input(request(0,"IDENTIFICAR",false));auto d=last("resposta");
+-    CHECK(d["firmware"]=="0.17.2-CAL01B-EXP1"&&d["id"]==0&&d["baud"]==115200);
++    CHECK(d["firmware"]=="0.17.2-CAL01B-EXP2"&&d["id"]==0&&d["baud"]==115200);
+     CHECK(d["sessao"].as<JsonString>().size()==16&&d["dispositivo"]=="ESP32-AABBCCDDEEFF");
+     CHECK(maiorId==0);cmd(1,"STATUS");d=last("resposta");
+     CHECK(d["sensor"]["tara_pronta"]==true&&d["calibracao"]["unidade"]=="kgf");
+@@ -540,13 +560,14 @@
+     CHECK(LoRa.packets.size()==1&&amostrasGravadas==1&&ensaioAtivo);
+   }else if(test=="aq_finalizacao"){
+     cmd(1,"INICIAR");sample();sample();sample();fakeMillis+=75;cmd(2,"FINALIZAR");
+-    CHECK(!ensaioAtivo&&!arquivoEnsaio&&pins[LED_EXEC]==LOW&&flushCount==2);
++    // Um flush periodico na primeira amostra mais dois no fechamento (tambem ocorre no R1).
++    CHECK(!ensaioAtivo&&!arquivoEnsaio&&pins[LED_EXEC]==LOW&&flushCount==3);
+     CHECK(resumo.duracao_ms==275&&resumo.amostras==3&&resumo.fechamentoConfirmado);
+     bool terminal=false;for(auto&d:messages())if(d["codigo"]=="ENSAIO_ENCERRADO"){
+       CHECK(d["id"]==1&&d["causado_por"]==2&&d["fase"]=="concluido");
+       CHECK(d["ensaio"]["duracao_ms"]==275&&d["ensaio"]["amostras"]==3&&d["ensaio"]["motivo"]=="COMANDO_FINALIZAR");terminal=true;
+     }CHECK(terminal);
+-    auto before=LittleFS.saved->bytes;cmd(2,"FINALIZAR");cmd(3,"FINALIZAR");CHECK(before==LittleFS.saved->bytes&&flushCount==2);
++    auto before=LittleFS.saved->bytes;cmd(2,"FINALIZAR");cmd(3,"FINALIZAR");CHECK(before==LittleFS.saved->bytes&&flushCount==3);
+     cmd(4,"STATUS");CHECK(last("resposta")["ensaio"]["resultado"]=="CONCLUIDO");
+   }else if(test=="aq_espera_timeout"){
+     celula.ready=false;cmd(1,"INICIAR");fakeMillis+=2000;loop();flush();
+--- EXP1/validacao_nativa/test_cal01b_static.py
++++ EXP2/validacao_nativa/test_cal01b_static.py
+@@ -38,7 +38,7 @@
+         self.assertEqual((ROOT / 'FORMATO_E_RECUPERACAO.md').read_bytes(), content_original('FORMATO_E_RECUPERACAO.md'))
+ 
+     def test_versao_experimental_e_protocolo(self):
+-        self.assertIn('0.17.2-CAL01B-EXP1', INO)
++        self.assertIn('0.17.2-CAL01B-EXP2', INO)
+         self.assertIn('const int VERSAO_PROTOCOLO = 2;', INO)
+ 
+     def test_pinos_inalterados(self):
+--- EXP1/VERSAO.txt
++++ EXP2/VERSAO.txt
+@@ -1,11 +1,18 @@
+-VERSAO EXPERIMENTAL: V0.17.2-CAL01B-EXP1
++VERSAO EXPERIMENTAL: V0.17.2-CAL01B-EXP2
+ PROJETO: Bancada de Empuxo BRAVO/UNIVAP
+ BASE OFICIAL PRESERVADA: ESP32 V0.17.1 R1
++VERSAO ANTERIOR CANDIDATA: V0.17.2-CAL01B-EXP1
+ DATA: 2026-11-17
+-FINALIDADE: leitura bruta assinada HX711 por USB JSON v2 e cancelamento exclusivo
+-ESTADO: IMPLEMENTADO NO FONTE; 15 CHECKS ESTATICOS APROVADOS;
+-        COMPILACAO NATIVA/ESP32 E 174 TESTES NATIVOS PENDENTES
+-        POR FALTA DE ARDUINOJSON 7.4.2 E TOOLCHAIN ESP32 NESTE AMBIENTE.
+-NAO GRAVAR NO ESP32 SEM APROVACAO DA COORDENACAO.
+-USB JSON v2, LoRa BT/1, arquivos LittleFS formato 3 e GPIO inalterados.
++FINALIDADE: coleta bruta assinada HX711 por USB JSON v2, cancelamento diagnostico
++ALTERACAO DO CODIGO OPERACIONAL VS EXP1: aceitar algarismos ASCII em nomes de comandos USB,
++  exigido pelos nomes autorizados COLETAR_HX711_BRUTO / CANCELAR_COLETA_HX711.
++VALIDACAO: 15/15 testes estaticos; C++17 ArduinoJson 7.4.3 / ASan / UBSan;
++  174/174 cenarios nativos aprovados (141 regressao + 33 CAL01B), sem placa.
++COMPILACAO ESP32: resumo de compilacao fornecido pelo operador na Arduino IDE 2.3.10
++  (DOIT ESP32 DEVKIT V1; 397188 B programa, 63252 B globais), sem log completo;
++  nao repetida neste ambiente.
++AINDA NAO AUTORIZADO PARA GRAVACAO NO ESP32 OU INTEGRACAO PYTHON REAL.
++USB JSON v2, LoRa BT/1, GPIO, LittleFS formato 3 preservados.
+ ROLLBACK: R1 ZIP SHA256 0c077d4e5c61982fb58cc73fb96214bb412a03a6369b5f125acaa7f404a4b3af
++MANIFESTO VIGENTE DESTE PACOTE: SHA256_ARQUIVOS_CAL01B.txt
++MANIFESTO SHA256SUMS.txt: HISTORICO DO R1, NAO USAR PARA CONFERIR EXP2.
+--- EXP1/LEIA_ME.md
++++ EXP2/LEIA_ME.md
+@@ -43,3 +43,18 @@
+ - A linha-base oficial R1 continua separada; roteiro em `CAL01B_ROLLBACK_R1.md`.
+ 
+ Não houve ligação com interface Python real, leitura física ou alteração no dispositivo. O circuito de ignição deve permanecer fisicamente desconectado.
++
++---
++
++## CAL 01B EXP2 — revisão de compatibilidade e testes (17/11/2026)
++
++**Esta seção EXP2 prevalece sobre a seção histórica EXP1 acima. Ainda não efetuar upload.**
++
++- A Arduino IDE 2.3.10 no Windows apresentou o resumo de verificação do firmware com ArduinoJson 7.4.3 (397.188 B programa, 63.252 B variáveis globais), conforme captura fornecida pelo operador. Não foi entregue log completo; compilação ESP32 não foi repetida neste ambiente de testes.
++- Biblioteca real ArduinoJson 7.4.3 e `g++` C++17: compilação nativa com `-Wall -Wextra -Werror -pedantic` e ASan/UBSan concluída sem erros, **174/174 cenários de execução aprovados** e **15/15 testes estáticos aprovados**. São verificações em mocks e não ensaios físicos.
++- Correção exclusiva no firmware experimental: aceitar `0`–`9` nos nomes dos comandos, porque os novos nomes autorizados contêm `HX711`. Continuam obrigatórias as letras maiúsculas, limite de 24 caracteres e lista fixa de comandos; protocolo USB continua na versão 2.
++- `validacao_nativa/test_firmware.cpp` e `test_cal01b_static.py` tiveram correções localizadas para rodar fielmente a regressão e verificar a versão EXP2.
++- **Resultado real** e evidências: `CAL01B_EXP2_RELATORIO_VALIDACAO_2026-11-17.md`, logs e `CAL01B_EXP2_RESULTADOS_174.json`.
++- **`SHA256_ARQUIVOS_CAL01B.txt` é o manifesto vigente desta EXP2. `SHA256SUMS.txt` permanece como manifesto histórico do R1; não usar para validar EXP2.** O diff antigo `CAL01B_DIFF_CODIGO.patch` descreve R1 → EXP1; o patch específico de EXP1 → EXP2 está em `CAL01B_EXP2_DIFF_EXP1.patch`.
++
++O firmware oficial V0.17.1 R1 é preservado integralmente no seu ZIP original. A interface Python não foi integrada ao diagnóstico real e nenhum upload de firmware foi realizado.
+--- EXP1/PROTOCOLO_USB.md
++++ EXP2/PROTOCOLO_USB.md
+@@ -20,7 +20,7 @@
+ {"protocolo":2,"tipo":"comando","sessao":"0123456789ABCDEF","id":1,"comando":"STATUS"}
+ ```
+ 
+-Substitua a sessão pelo valor real. IDs de pedidos são inteiros 1–4294967295, novos em ordem crescente por sessão. `ensaio_id` é uma string independente: identifica o arquivo persistente. O nome do comando usa A–Z e `_`, até 24 caracteres. Campos não previstos são rejeitados; não são ignorados.
++Substitua a sessão pelo valor real. IDs de pedidos são inteiros 1–4294967295, novos em ordem crescente por sessão. `ensaio_id` é uma string independente: identifica o arquivo persistente. O nome do comando usa A–Z, `0`–`9` e `_`, até 24 caracteres (EXP2: dígitos necessários aos comandos `HX711`; os nomes não previstos continuam rejeitados). Campos não previstos são rejeitados; não são ignorados.
+ 
+ ## Comandos
+ 
+--- EXP1/CAL01B_VALIDACAO_E_EXECUCAO.md
++++ EXP2/CAL01B_VALIDACAO_E_EXECUCAO.md
+@@ -1,49 +1,36 @@
+-# CAL 01B — reprodução de testes, critérios de aceite e validação física FUTURA
++# CAL 01B EXP2 — Execução e critérios de aceite
+ 
+-## Condição desta entrega
++## O que foi realizado
+ 
+-Código C++ modificado, **não compilado/validado em execução nesta rodada**. 15/15 verificações estáticas aprovadas. 141 cenários de regressão e 33 novos foram preparados, total 174, ainda não executados com EXP1. A compilação nativa falhou por dependência ausente; toolchain ESP32 indisponível.
++Em Linux, Python 3.13.5, g++ 14.2.0, ArduinoJson oficial 7.4.3, C++17 e sanitizadores ASan/UBSan:
+ 
+-## 1. Reproduzir em computador sem conectar ESP32
++- 15/15 testes estáticos (`validacao_nativa.test_cal01b_static`) aprovados contra ZIP R1 íntegro.
++- Compilação nativa aprovada, sem advertências no comando com `-Werror`.
++- 174/174 cenários executados com código EXP2, 141 herdados e 33 de diagnóstico, aprovados.
++- JSON `STATUS` durante coleta: 1369 bytes na condição ensaiada; evento terminal de 32 amostras negativas extremas e id máximo: 712 bytes. Limite de 1535 bytes por resposta.
++- Nenhum acesso a hardware real, nenhum upload e nenhuma escrita LittleFS real. LittleFS é mock na execução nativa.
+ 
+-Requisitos: Python 3, `g++` C++17, ArduinoJson **7.4.2** (biblioteca real). Não incluir `ArduinoJson` dentro do código da aplicação; usar instalação separada.
++A captura de Arduino IDE 2.3.10 enviada pelo usuário mostra estatísticas de uso do programa (397188 bytes, 30%) e variáveis globais (63252 bytes, 19%) para DOIT ESP32 DEVKIT V1, sem erros visíveis. Não há log completo da compilação-alvo nem evidência de core/partição ou bibliotecas além de ArduinoJson 7.4.3; a compilação ESP32 não foi reproduzida neste ambiente.
+ 
+-Na pasta extraída:
++## Reproduzir sem conectar a placa
++
++Na pasta extraída, instale ArduinoJson **7.4.3 real** em diretório externo, com cabeçalhos em `/caminho/ArduinoJson/src`. Não usar mocks de ArduinoJson.
+ 
+ ```bash
+-# Verificações estáticas, com ZIP oficial R1 acessível
+-CAL01B_R1_ZIP=/caminho/Bancada_Empuxo_V0_17_R1.zip python3 -m unittest -v validacao_nativa.test_cal01b_static
+-
+-# Compilação nativa com sanitizadores
+-# Substitua /caminho/ArduinoJson-7.4.2/src pelo local da biblioteca REAL
++CAL01B_R1_ZIP=/caminho/R1_original.zip python3 -m unittest -v validacao_nativa.test_cal01b_static
+ 
+ g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+-  -fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie \
+-  -Ivalidacao_nativa/mocks -I/caminho/ArduinoJson-7.4.2/src \
+-  validacao_nativa/test_firmware.cpp -o validacao_nativa/test_firmware
++ -fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie \
++ -Ivalidacao_nativa/mocks -I/caminho/ArduinoJson/src \
++ validacao_nativa/test_firmware.cpp -o validacao_nativa/test_firmware
+ 
+ python3 validacao_nativa/run_tests.py
+ ```
+ 
+-Rejeitar aceite se qualquer cenário falhar. O executor grava `resultados.json` e `*.jsonl`; diferenciar esses **novos** arquivos gerados dos históricos originários do ZIP R1. Não aceitar 141/141 históricos como regressão da EXP1. Fazer análise de firmware por compilação com a toolchain ESP32 nas mesmas bibliotecas da R1; confirmar tamanho de programa/RAM e `measureJson()` nos casos extremos.
++`run_tests.py` escreve/atualiza `validacao_nativa/resultados.json` e `*.jsonl`: **não confundir esses arquivos gerados com o histórico que veio no R1**. Para evidência reproduzida nesta entrega, consultar `CAL01B_EXP2_RESULTADOS_174.json` e `CAL01B_EXP2_TESTES_174.log` na raiz.
+ 
+-## 2. Critérios para a coordenação aceitar a etapa de software
++## Interpretação dos resultados
+ 
+-1. Compilação nativa C++17 sem erro, sanitizadores sem falha, **174/174 cenários** passando ou ajuste documentado após análise.
+-2. Compilação ESP32 Arduino Core + bibliotecas R1 sem alteração de GPIO, rádio, partições ou armazenamento.
+-3. Verificar bytes do JSON `STATUS` no pior cenário e eventos com 32 pares extremos abaixo dos 1536 bytes. Verificar fila de 8192 bytes e cache de oito pedidos, inclusive desligamento de USB e `availableForWrite()=0`.
+-4. Confirmar retorno e rejeições para 5, 12, 32, valor assinado e extremos; `TARA`/coeficiente inalterados; nenhum segundo `read()` no mesmo ciclo.
+-5. Confirmar ausência de abertura, escrita, remoção, formatação de LittleFS e manutenção dos dados históricos.
+-6. Validar comportamento ao transmitir LoRa, listar/excluir catálogo, executar ensaio, cancelar, repetir ID, usar sessão inválida e sofrer timeout/reset.
+-7. Executar teste de carga de RAM/heap e tempos reais após autorização formal específica de gravação/ensaios.
++Os testes exercitam mocks de GPIO, Serial, HX711, LoRa, LittleFS e temporização. ASan/UBSan não reportaram falhas nos 174 processos. Isso valida o comportamento de software coberto, **não valida temporização física, sinal elétrico, calibração metrológica nem integridade de partições em eventual gravação**.
+ 
+-## 3. Roteiro físico futuro — SOMENTE depois de nova autorização
+-
+-1. Manter motor/ignição fisicamente desconectados. Não usar a célula de 20 kg suspeita.
+-2. Guardar captura de versão e inventário dos ensaios LittleFS do ESP32, verificar que existe backup dos registros e da R1. Conferir hash do ZIP R1.
+-3. Após liberação expressa da coordenação, gravar EXP1 e validar primeiro `IDENTIFICAR`/`STATUS` e passagem de sessão/ID **sem iniciar aquisição**.
+-4. Com HX711 e célula/simulador confiáveis, realizar coleta limitada, conferir ausência de novos ensaios ou alteração nos arquivos existentes, observar tempo entre amostras e verificar tara/coefficient antes/depois.
+-5. Testar comunicação intermitente, sensor desconectado, cancelamento e retomada sem aplicação automática de perfil.
+-6. Somente após liberação de integração Python, implementar e validar a fonte USB real, depois calibrar com carga de referência apropriada. Não confundir captura com validação metrológica.
+-
+-**Nenhum desses testes físicos ou integração Python foi executado na CAL 01B EXP1.**
++Se futuramente a coordenação autorizar um teste com hardware confiável, preservar esquema de partições, backup dos ensaios, firmware R1 e ignição fisicamente desconectada. Nenhum teste físico com célula de 20 kg suspeita está autorizado.
+--- EXP1/CAL01B_TESTES_EXECUTADOS.txt
++++ EXP2/CAL01B_TESTES_EXECUTADOS.txt
+@@ -1,57 +1,22 @@
+-CAL 01B — execução efetiva em 17/11/2026
+-Ambiente: Linux, Python 3, g++ disponível; sem ArduinoJson e sem toolchain ESP32.
++CAL01B EXP2 — RESULTADOS REAIS DE SOFTWARE — 2026-11-17
+ 
+-1) python3 -m unittest -v validacao_nativa.test_cal01b_static
+-Resultado: 15/15 APROVADOS. Testes ESTÁTICOS; não executam C++.
++Biblioteca: ArduinoJson.zip fornecida pelo operador: ArduinoJson 7.4.3 (library.properties)
++Ambiente: Linux; g++ 14.2.0; Python 3.13.5; C++17; ASan e UBSan
++Original R1 ZIP: SHA256 0c077d4e5c61982fb58cc73fb96214bb412a03a6369b5f125acaa7f404a4b3af
++Original EXP1 ZIP: SHA256 d21fde8fc8c76874496bb4f59b088caa807779f22df95d0f28b019a035f1aacd
++Estáticos: 15 de 15 APROVADOS
++Compilação nativa -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined: EXIT 0
++Runner C++: 174 de 174 APROVADOS (141 históricos, 33 HX711)
++ASan/UBSan: nenhuma falha relatada nos resultados executados
++STATUS durante HX: 1369 bytes (ArduinoJson real, cenário hx_status_tamanho)
++Terminal 32 contagens negativas extremas/id max: 712 bytes (ArduinoJson real, cenário hx_terminal_tamanho)
++Compilação Arduino IDE 2.3.10: evidência screenshot apresentada pelo operador, sem upload;
++  programa 397188 bytes (30%), variáveis globais 63252 bytes (19%);
++  toolchain/core/partição não verificados por log completo neste ambiente.
++ESP32 placa física: NÃO COMPILADO NESTE AMBIENTE, NÃO GRAVADO, NÃO TESTADO FISICAMENTE.
++Python fonte real: NÃO INTEGRADA.
++A versão oficial V0.17.1 R1 não foi alterada.
+ 
+-2) python3 -m py_compile validacao_nativa/run_tests.py
+-Resultado: OK (sintaxe do executor Python).
+-
+-3) g++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie -Ivalidacao_nativa/mocks validacao_nativa/test_firmware.cpp -o validacao_nativa/test_firmware
+-Resultado: FALHA DE AMBIENTE, sem compilação: ArduinoJson.h ausente.
+-
+-4) python3 validacao_nativa/run_tests.py
+-NÃO EXECUTADO, pois test_firmware não foi compilado. Nenhum dos 141+33 cenários foi reexecutado na EXP1.
+-
+-5) arduino-cli / idf.py
+-NÃO DISPONÍVEL, compilação para ESP32 não realizada.
+-
+-6) Sem gravação na placa, HX711 real, massa de referência, ignição ou integração Python.
+-
+-A seguir são reproduzidas as saídas reais das verificações 1, 3 e 5.
+-
+-=== RESULTADO SUITE ESTATICA ===
+-test_apenas_um_ramo_consume_conversao (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_apenas_um_ramo_consume_conversao) ... ok
+-test_cabecalhos_armazenamento_radio_imutaveis (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_cabecalhos_armazenamento_radio_imutaveis) ... ok
+-test_captura_nao_emite_amostra_de_ensaio (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_captura_nao_emite_amostra_de_ensaio) ... ok
+-test_comandos_exatamente_os_autorizados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_comandos_exatamente_os_autorizados) ... ok
+-test_formato_documento_imutavel (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_formato_documento_imutavel) ... ok
+-test_limite_json_ilustrativo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_limite_json_ilustrativo) ... ok
+-test_pinos_inalterados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_pinos_inalterados) ... ok
+-test_protecao_retencao_terminais (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_protecao_retencao_terminais) ... ok
+-test_protocolo_lora_documento_imutavel (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_protocolo_lora_documento_imutavel) ... ok
+-test_quantidade_limites_tempo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_quantidade_limites_tempo) ... ok
+-test_retentativa_e_identidade (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_retentativa_e_identidade) ... ok
+-test_sem_persistencia_nas_novas_rotinas (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_sem_persistencia_nas_novas_rotinas) ... ok
+-test_testes_legados_preservados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_testes_legados_preservados) ... ok
+-test_versao_experimental_e_protocolo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_versao_experimental_e_protocolo) ... ok
+-test_zip_origem_hash_conferido (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_zip_origem_hash_conferido) ... ok
+-
+-----------------------------------------------------------------------
+-Ran 15 tests in 0.008s
+-
+-OK
+-Exemplo JSON Python maximo: 914 bytes (NAO ArduinoJson)
+-SUITE ESTATICA EXIT=0
+-
+-=== TENTATIVA COMPILACAO NATIVA ===
+-In file included from validacao_nativa/test_firmware.cpp:6:
+-validacao_nativa/../Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino:10:10: fatal error: ArduinoJson.h: No such file or directory
+-   10 | #include <ArduinoJson.h> // ArduinoJson 7.x
+-      |          ^~~~~~~~~~~~~~~
+-compilation terminated.
+-COMPILACAO NATIVA EXIT=1
+-
+-=== DISPONIBILIDADE TOOLCHAIN ESP32 ===
+-arduino-cli EXIT=1
+-idf.py EXIT=1
++Arquivos de evidência associados: CAL01B_EXP2_TESTES_ESTATICOS.log,
++CAL01B_EXP2_COMPILACAO_CPP.txt, CAL01B_EXP2_TESTES_174.log,
++CAL01B_EXP2_RESULTADOS_174.json, CAL01B_EXP2_RELATORIO_VALIDACAO_2026-11-17.md.
+--- EXP1/CAL01B_RELATORIO_TECNICO.md
++++ EXP2/CAL01B_RELATORIO_TECNICO.md
+@@ -1,3 +1,5 @@
++> **HISTÓRICO EXP1 — SUPERADO NA EXP2:** este relatório descreve a entrega original EXP1 sem compilação nativa. Para os resultados novos e verificados da EXP2, consulte `CAL01B_EXP2_RELATORIO_VALIDACAO_2026-11-17.md`.
++
+ # Relatório técnico — CAL 01B | Firmware experimental de leitura bruta HX711
+ 
+ **Projeto:** TCC Bancada de Empuxo — BRAVO/UNIVAP  

@@ -1,33 +1,90 @@
-{"protocolo":2,"tipo":"resposta","sessao":"307EBCE0E5C7CE3F","ms":669299,"id":4,"comando":"INICIAR","ok":true,"fase":"aceito","estado":"PREPARANDO","lora_ao_vivo":false,"ensaio":{"id":"307EBCE0E5C7CE3F-1","solicitacao_id":4,"coeficiente":1,"iniciado":false,"resultado":"PREPARANDO","motivo":"AGUARDANDO_AMOSTRA","duracao_ms":0,"amostras":0,"fechamento_confirmado":false},"calibracao":{"unidade":"kgf","coeficiente":1,"configurada":true,"valida":true,"origem":"comando_usb","validacao_fisica":"responsabilidade_do_operador","pronta_para_uso":true},"tara":{"pronta":true,"em_andamento":false,"leituras":10,"necessarias":10,"timeout_ms":3000}}
-{"protocolo":2,"tipo":"evento","sessao":"307EBCE0E5C7CE3F","ms":669300,"id":4,"comando":"INICIAR","codigo":"ESTADO_ATUALIZADO","descricao":"Operacao iniciada; conclusao sera informada por evento.","estado":"PREPARANDO"}
-{"protocolo":2,"tipo":"evento","sessao":"307EBCE0E5C7CE3F","ms":669326,"id":4,"codigo":"AQUISICAO_INICIADA","fase":"iniciado","estado":"ADQUIRINDO","descricao":"Primeira amostra calibrada gravada; aquisicao em andamento.","ensaio":{"id":"307EBCE0E5C7CE3F-1","solicitacao_id":4,"coeficiente":1,"iniciado":true,"resultado":"ADQUIRINDO","motivo":"EM_ANDAMENTO","duracao_ms":25,"amostras":1,"fechamento_confirmado":false}}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":1,"tempo_ms":0,"empuxo_kgf":19060}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":2,"tempo_ms":94,"empuxo_kgf":18958}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":3,"tempo_ms":188,"empuxo_kgf":19014}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":4,"tempo_ms":283,"empuxo_kgf":19029}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":5,"tempo_ms":377,"empuxo_kgf":19070}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":6,"tempo_ms":471,"empuxo_kgf":19111}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":7,"tempo_ms":565,"empuxo_kgf":19068}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":8,"tempo_ms":659,"empuxo_kgf":19054}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":9,"tempo_ms":753,"empuxo_kgf":19085}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":10,"tempo_ms":847,"empuxo_kgf":19074}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":11,"tempo_ms":941,"empuxo_kgf":19141}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":12,"tempo_ms":1035,"empuxo_kgf":19152}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":13,"tempo_ms":1130,"empuxo_kgf":19114}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":14,"tempo_ms":1224,"empuxo_kgf":19104}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":15,"tempo_ms":1318,"empuxo_kgf":19131}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":16,"tempo_ms":1412,"empuxo_kgf":19199}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":17,"tempo_ms":1506,"empuxo_kgf":19168}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":18,"tempo_ms":1600,"empuxo_kgf":19141}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":19,"tempo_ms":1694,"empuxo_kgf":19128}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":20,"tempo_ms":1788,"empuxo_kgf":19070}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":21,"tempo_ms":1883,"empuxo_kgf":19110}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":22,"tempo_ms":1977,"empuxo_kgf":19120}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":23,"tempo_ms":2071,"empuxo_kgf":19149}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":24,"tempo_ms":2165,"empuxo_kgf":19123}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":25,"tempo_ms":2259,"empuxo_kgf":19088}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":26,"tempo_ms":2353,"empuxo_kgf":19080}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":27,"tempo_ms":2447,"empuxo_kgf":19013}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":28,"tempo_ms":2541,"empuxo_kgf":19038}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":29,"tempo_ms":2635,"empuxo_kgf":19077}
-{"protocolo":2,"tipo":"amostra","ensaio_id":"307EBCE0E5C7CE3F-1","indice":30,"tempo_ms":2730,"empuxo_kgf":19054}
+FQBN: esp32:esp32:esp32doit-devkit-v1
+Using board 'esp32doit-devkit-v1' from platform in folder: C:\Users\thiag\AppData\Local\Arduino15\packages\esp32\hardware\esp32\3.3.12
+Using core 'esp32' from platform in folder: C:\Users\thiag\AppData\Local\Arduino15\packages\esp32\hardware\esp32\3.3.12
+
+cmd /c if exist "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12\\tools\\partitions\\default.csv" COPY /y "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12\\tools\\partitions\\default.csv" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\partitions.csv"
+        1 arquivo(s) copiado(s).
+cmd /c if exist "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12\\variants\\doitESP32devkitV1\\partitions.csv" COPY /y "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12\\variants\\doitESP32devkitV1\\partitions.csv" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\partitions.csv"
+cmd /c if exist "C:\\easyeda-data\\projects\\tcc_herege\\CODIGOS\\Codigo Integração Interface-ESP\\Bancada_Empuxo_V0_17_2_CAL01B_EXP2_2026-11-17 (1)\\Bancada_Empuxo_V0_17\\partitions.csv" COPY /y "C:\\easyeda-data\\projects\\tcc_herege\\CODIGOS\\Codigo Integração Interface-ESP\\Bancada_Empuxo_V0_17_2_CAL01B_EXP2_2026-11-17 (1)\\Bancada_Empuxo_V0_17\\partitions.csv" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\partitions.csv"
+cmd /c IF EXIST "C:\\easyeda-data\\projects\\tcc_herege\\CODIGOS\\Codigo Integração Interface-ESP\\Bancada_Empuxo_V0_17_2_CAL01B_EXP2_2026-11-17 (1)\\Bancada_Empuxo_V0_17\\bootloader.bin" ( COPY /y "C:\\easyeda-data\\projects\\tcc_herege\\CODIGOS\\Codigo Integração Interface-ESP\\Bancada_Empuxo_V0_17_2_CAL01B_EXP2_2026-11-17 (1)\\Bancada_Empuxo_V0_17\\bootloader.bin" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\Bancada_Empuxo_V0_17.ino.bootloader.bin" ) ELSE ( IF EXIST "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12\\variants\\doitESP32devkitV1\\bootloader.bin" ( COPY "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12\\variants\\doitESP32devkitV1\\bootloader.bin" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\Bancada_Empuxo_V0_17.ino.bootloader.bin" ) ELSE ( "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esptool_py\\5.3.1\\esptool.exe" --chip esp32 elf2image --flash-mode dio --flash-freq 80m --flash-size 4MB -o "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\Bancada_Empuxo_V0_17.ino.bootloader.bin" "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12\\bin\\bootloader_dio_80m.elf" ) )
+esptool v5.3.1
+Creating ESP32 image...
+Merged 2 ELF sections.
+Successfully created ESP32 image.
+cmd /c if exist "C:\\easyeda-data\\projects\\tcc_herege\\CODIGOS\\Codigo Integração Interface-ESP\\Bancada_Empuxo_V0_17_2_CAL01B_EXP2_2026-11-17 (1)\\Bancada_Empuxo_V0_17\\build_opt.h" COPY /y "C:\\easyeda-data\\projects\\tcc_herege\\CODIGOS\\Codigo Integração Interface-ESP\\Bancada_Empuxo_V0_17_2_CAL01B_EXP2_2026-11-17 (1)\\Bancada_Empuxo_V0_17\\build_opt.h" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\build_opt.h"
+cmd /c if not exist "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\build_opt.h" type nul > "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\build_opt.h"
+cmd /c type nul > "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/file_opts"
+cmd /c COPY /y "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12\\sdkconfig" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\sdkconfig"
+        1 arquivo(s) copiado(s).
+Detecting libraries used...
+Using cached library dependencies for file: C:\Users\thiag\AppData\Local\arduino\sketches\2D561064D8B1727BBBF8A5B89C07168F\sketch\Bancada_Empuxo_V0_17.ino.cpp.merged
+Alternatives for HX711.h: [HX711 Arduino Library@0.7.5]
+ResolveLibrary(HX711.h)
+  -> candidates: [HX711 Arduino Library@0.7.5]
+Alternatives for SPI.h: [SPI@3.3.12]
+ResolveLibrary(SPI.h)
+  -> candidates: [SPI@3.3.12]
+Alternatives for LoRa.h: [LoRa@0.8.0]
+ResolveLibrary(LoRa.h)
+  -> candidates: [LoRa@0.8.0]
+Alternatives for LittleFS.h: [LittleFS@3.3.12]
+ResolveLibrary(LittleFS.h)
+  -> candidates: [LittleFS@3.3.12]
+Alternatives for FS.h: [FS@3.3.12]
+ResolveLibrary(FS.h)
+  -> candidates: [FS@3.3.12]
+Alternatives for ArduinoJson.h: [ArduinoJson@7.4.3]
+ResolveLibrary(ArduinoJson.h)
+  -> candidates: [ArduinoJson@7.4.3]
+Using cached library dependencies for file: C:\Users\thiag\Documents\Arduino\libraries\HX711_Arduino_Library\src\HX711.cpp
+Using cached library dependencies for file: C:\Users\thiag\AppData\Local\Arduino15\packages\esp32\hardware\esp32\3.3.12\libraries\SPI\src\SPI.cpp
+Using cached library dependencies for file: C:\Users\thiag\Documents\Arduino\libraries\LoRa\src\LoRa.cpp
+Using cached library dependencies for file: C:\Users\thiag\AppData\Local\Arduino15\packages\esp32\hardware\esp32\3.3.12\libraries\LittleFS\src\LittleFS.cpp
+Using cached library dependencies for file: C:\Users\thiag\AppData\Local\Arduino15\packages\esp32\hardware\esp32\3.3.12\libraries\FS\src\FS.cpp
+Using cached library dependencies for file: C:\Users\thiag\AppData\Local\Arduino15\packages\esp32\hardware\esp32\3.3.12\libraries\FS\src\vfs_api.cpp
+Generating function prototypes...
+Using cached sketch with function prototypes.
+Compiling sketch...
+Using previously compiled file: C:\Users\thiag\AppData\Local\arduino\sketches\2D561064D8B1727BBBF8A5B89C07168F\sketch\Bancada_Empuxo_V0_17.ino.cpp.o
+Compiling libraries...
+Compiling library "HX711 Arduino Library"
+Using previously compiled file: C:\Users\thiag\AppData\Local\arduino\sketches\2D561064D8B1727BBBF8A5B89C07168F\libraries\HX711_Arduino_Library\HX711.cpp.o
+Compiling library "SPI"
+Using previously compiled file: C:\Users\thiag\AppData\Local\arduino\sketches\2D561064D8B1727BBBF8A5B89C07168F\libraries\SPI\SPI.cpp.o
+Compiling library "LoRa"
+Using previously compiled file: C:\Users\thiag\AppData\Local\arduino\sketches\2D561064D8B1727BBBF8A5B89C07168F\libraries\LoRa\LoRa.cpp.o
+Compiling library "LittleFS"
+Using previously compiled file: C:\Users\thiag\AppData\Local\arduino\sketches\2D561064D8B1727BBBF8A5B89C07168F\libraries\LittleFS\LittleFS.cpp.o
+Compiling library "FS"
+Using previously compiled file: C:\Users\thiag\AppData\Local\arduino\sketches\2D561064D8B1727BBBF8A5B89C07168F\libraries\FS\FS.cpp.o
+Using previously compiled file: C:\Users\thiag\AppData\Local\arduino\sketches\2D561064D8B1727BBBF8A5B89C07168F\libraries\FS\vfs_api.cpp.o
+Compiling library "ArduinoJson"
+Compiling core...
+cmd /c echo -DARDUINO_CORE_BUILD > "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/file_opts"
+Using precompiled core: C:\Users\thiag\AppData\Local\arduino\cores\f01f9c63df963f3af3a8fd48e1d5a57c\core.a
+cmd /c type nul > "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/file_opts"
+Linking everything together...
+"C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp-x32\\2601/bin/xtensa-esp32-elf-g++" "-Wl,--Map=C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.map" "-LC:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12/lib" "-LC:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12/ld" "-LC:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12/dio_qspi" -Wl,--wrap=esp_panic_handler -Wl,--wrap=esp_bt_mem_release -Wl,--wrap=esp_bt_controller_mem_release -Wl,--wrap=_ZN4chip11DeviceLayer8Internal10ESP32Utils13InitWiFiStackEv -Wl,--wrap=_Z21esp_matter_mem_callocjj -Wl,--wrap=_Z22esp_matter_mem_reallocPvj -Wl,--wrap=_Z19esp_matter_mem_freePv "@C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12/flags/ld_flags" "@C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12/flags/ld_scripts" -Wl,--start-group "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\sketch\\Bancada_Empuxo_V0_17.ino.cpp.o" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\libraries\\HX711_Arduino_Library\\HX711.cpp.o" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\libraries\\SPI\\SPI.cpp.o" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\libraries\\LoRa\\LoRa.cpp.o" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\libraries\\LittleFS\\LittleFS.cpp.o" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\libraries\\FS\\FS.cpp.o" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\libraries\\FS\\vfs_api.cpp.o" "C:\\Users\\thiag\\AppData\\Local\\arduino\\cores\\f01f9c63df963f3af3a8fd48e1d5a57c\\core.a" "@C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12/flags/ld_libs" -Wl,--end-group -Wl,-EL -o "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.elf"
+"C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esptool_py\\5.3.1/esptool.exe" --chip esp32 elf2image --flash-mode dio --flash-freq 80m --flash-size 4MB --elf-sha256-offset 0xb0 -o "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.bin" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.elf"
+esptool v5.3.1
+Creating ESP32 image...
+Merged 3 ELF sections.
+Successfully created ESP32 image.
+"C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12\\tools\\gen_esp32part.exe" -q "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/partitions.csv" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.partitions.bin"
+cmd /c if exist "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\libraries\\Insights" "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12\\tools\\gen_insights_package.exe" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F" Bancada_Empuxo_V0_17.ino "C:\\easyeda-data\\projects\\tcc_herege\\CODIGOS\\Codigo Integração Interface-ESP\\Bancada_Empuxo_V0_17_2_CAL01B_EXP2_2026-11-17 (1)\\Bancada_Empuxo_V0_17"
+cmd /c if exist "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\libraries\\ESP_SR" if exist "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12\\esp_sr\\srmodels.bin" COPY /y "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp32-libs\\3.3.12\\esp_sr\\srmodels.bin" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\srmodels.bin"
+"C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esptool_py\\5.3.1/esptool.exe" --chip esp32 merge-bin -o "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.merged.bin" --pad-to-size 4MB --flash-mode keep --flash-freq keep --flash-size keep 0x1000 "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.bootloader.bin" 0x8000 "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.partitions.bin" 0xe000 "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12/tools/partitions/boot_app0.bin" 0x10000 "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.bin"
+esptool v5.3.1
+Wrote 0x400000 bytes to file 'C:\Users\thiag\AppData\Local\arduino\sketches\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.merged.bin', ready to flash to offset 0x0.
+cmd /c echo --flash-mode dio --flash-freq 80m --flash-size 4MB > "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\flash_args" && echo 0x1000 Bancada_Empuxo_V0_17.ino.bootloader.bin >> "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\flash_args" && echo 0x8000 Bancada_Empuxo_V0_17.ino.partitions.bin >> "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\flash_args" && echo 0xe000 boot_app0.bin >> "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\flash_args" && echo 0x10000 Bancada_Empuxo_V0_17.ino.bin >> "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\flash_args"
+cmd /c copy /y "C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12\\tools\\partitions\\boot_app0.bin" "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F\\boot_app0.bin"
+        1 arquivo(s) copiado(s).
+Using library HX711 Arduino Library at version 0.7.5 in folder: C:\Users\thiag\Documents\Arduino\libraries\HX711_Arduino_Library 
+Using library SPI at version 3.3.12 in folder: C:\Users\thiag\AppData\Local\Arduino15\packages\esp32\hardware\esp32\3.3.12\libraries\SPI 
+Using library LoRa at version 0.8.0 in folder: C:\Users\thiag\Documents\Arduino\libraries\LoRa 
+Using library LittleFS at version 3.3.12 in folder: C:\Users\thiag\AppData\Local\Arduino15\packages\esp32\hardware\esp32\3.3.12\libraries\LittleFS 
+Using library FS at version 3.3.12 in folder: C:\Users\thiag\AppData\Local\Arduino15\packages\esp32\hardware\esp32\3.3.12\libraries\FS 
+Using library ArduinoJson at version 7.4.3 in folder: C:\Users\thiag\Documents\Arduino\libraries\ArduinoJson 
+"C:\\Users\\thiag\\AppData\\Local\\Arduino15\\packages\\esp32\\tools\\esp-x32\\2601/bin/xtensa-esp32-elf-size" -A "C:\\Users\\thiag\\AppData\\Local\\arduino\\sketches\\2D561064D8B1727BBBF8A5B89C07168F/Bancada_Empuxo_V0_17.ino.elf"
+Sketch uses 397176 bytes (30%) of program storage space. Maximum is 1310720 bytes.
+Global variables use 63252 bytes (19%) of dynamic memory, leaving 264428 bytes for local variables. Maximum is 327680 bytes.

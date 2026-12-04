@@ -1,0 +1,152 @@
+{
+  "data_utc": "2026-11-18T01:48:41.040980+00:00",
+  "modo": "incompleto",
+  "firmware": "0.17.1",
+  "sessao_hash_curto": "790983b23ab0",
+  "revisao_catalogo": 1,
+  "inventario": [
+    {
+      "ensaio_id": "164EF9213FE44829-1",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 8256,
+      "nome": "VALIDACAO_FECHAMENTO_R1",
+      "amostras_disponiveis": 122
+    },
+    {
+      "ensaio_id": "2ED5B103B2B14804-1",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 2304,
+      "nome": "",
+      "amostras_disponiveis": 29
+    },
+    {
+      "ensaio_id": "307EBCE0E5C7CE3F-1",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 7936,
+      "nome": "REPETIBILIDADE_01",
+      "amostras_disponiveis": 117
+    },
+    {
+      "ensaio_id": "307EBCE0E5C7CE3F-2",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 1792,
+      "nome": "REPETIBILIDADE_02",
+      "amostras_disponiveis": 21
+    },
+    {
+      "ensaio_id": "307EBCE0E5C7CE3F-3",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 5248,
+      "nome": "REPETIBILIDADE_03",
+      "amostras_disponiveis": 75
+    },
+    {
+      "ensaio_id": "5E283A11B62EEB58-1",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 10816,
+      "nome": "",
+      "amostras_disponiveis": 162
+    },
+    {
+      "ensaio_id": "778D1746CF2931CC-1",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 19456,
+      "nome": "",
+      "amostras_disponiveis": 297
+    },
+    {
+      "ensaio_id": "94C4592094DFE137-1",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 39488,
+      "nome": "CAL_PRELIMINAR_1570G_01",
+      "amostras_disponiveis": 610
+    },
+    {
+      "ensaio_id": "94C4592094DFE137-2",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 21632,
+      "nome": "CAL_PRELIMINAR_1570G_01",
+      "amostras_disponiveis": 331
+    },
+    {
+      "ensaio_id": "94C4592094DFE137-3",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 84928,
+      "nome": "CAL_PRELIMINAR_1570G_01",
+      "amostras_disponiveis": 1320
+    },
+    {
+      "ensaio_id": "A673A584CE41C5A7-1",
+      "formato": 3,
+      "condicao": "concluido",
+      "em_uso": false,
+      "bytes": 18240,
+      "nome": "",
+      "amostras_disponiveis": 278
+    },
+    {
+      "ensaio_id": "FAA032865CC95E9F-1",
+      "formato": 3,
+      "condicao": "incompleto",
+      "em_uso": false,
+      "bytes": 6152,
+      "nome": "DIAGNOSTICO_CAL_260G",
+      "amostras_disponiveis": 90
+    },
+    {
+      "ensaio_id": "LEGADO_ENSAIO_BIN",
+      "formato": 0,
+      "condicao": "legado",
+      "em_uso": false,
+      "bytes": 11592,
+      "nome": "",
+      "amostras_disponiveis": 0
+    }
+  ],
+  "totais": {
+    "registros": 13,
+    "amostras": 3452,
+    "bytes": 237840
+  },
+  "detalhes_verificados": [
+    {
+      "ensaio_id": "FAA032865CC95E9F-1",
+      "nome": "DIAGNOSTICO_CAL_260G",
+      "condicao": "incompleto",
+      "formato": 3,
+      "bytes": 6152,
+      "amostras_disponiveis": 90,
+      "diagnostico": "SEM_FECHAMENTO_VALIDO",
+      "fechamento_confirmado": false,
+      "amostras_confirmadas_no_fim": null,
+      "amostras_verificadas": 90,
+      "erros_amostras": 0,
+      "classificacao": "INCOMPLETO_CONHECIDO_BLOCOS_VALIDOS",
+      "hash_amostras_usb": "0e99576c7a2f0cff56bafb1c01dc7d5626fc50b590c5b003265d2b3315b42ee0"
+    }
+  ],
+  "estado_final": "OCIOSO",
+  "espaco_usado_antes": 413696,
+  "espaco_usado_depois": 413696,
+  "observacao": "CRC/identidade verificados pelo firmware por bloco; nao e prova de restauracao nem hash de bytes brutos."
+}

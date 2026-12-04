@@ -1,0 +1,7 @@
+Interface Bancada de Empuxo — Etapa 06 / USB 05 v0.1
+17/11/2026
+Baseline: USB 04 v0.1 (Checkpoint 11), SHA-256 ZIP 13174697ee8bc91f86b55a9c186bbdeca3c97e3e072861aa9f42066ce41f8cf9.
+Firmware ESP32 V0.17.1 R1: INALTERADO (LittleFS interno; USB JSON v2; formato 3).
+USB05: XLSX editável e não destrutivo com gráfico X=tempo_ms, Y=leitura registrada (NÃO CALIBRADA).
+Estado: IMPLEMENTADO / VALIDADO EM SOFTWARE; VALIDAÇÃO FÍSICA DA USB05 PENDENTE.
+Ignicao/motor indisponíveis; circuito deve permanecer fisicamente desabilitado.

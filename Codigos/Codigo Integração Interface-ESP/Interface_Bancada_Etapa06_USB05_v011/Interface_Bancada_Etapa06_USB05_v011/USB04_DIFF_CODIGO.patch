@@ -1,0 +1,1301 @@
+--- usb03_v011/comunicacao_usb.py
++++ usb04_v01/comunicacao_usb.py
+@@ -13,6 +13,8 @@
+ from time import monotonic
+ 
+ from aquisicao_usb import validar_metadados, dados_ensaio, validar_encerramento
++from catalogo_usb import (CatalogoPaginado, Recuperacao, ErroCatalogo,
++                          validar_detalhe, validar_id)
+ 
+ 
+ BAUD = 115200
+@@ -26,6 +28,8 @@
+ TIMEOUT_TARA_TERMINAL = 6.5  # firmware encerra em até 3000 ms; margem USB/worker
+ TENTATIVAS_TARA = 2  # mesmo ID não executa a tara novamente
+ INTERVALO_MONITORAMENTO = 7.0
++TIMEOUT_CATALOGO = 20.0  # varredura assíncrona pode aguardar TX livre
++TENTATIVAS_CATALOGO = 2
+ SESSAO_RE = re.compile(r"[0-9a-fA-F]{16}\Z")
+ 
+ 
+@@ -146,6 +150,7 @@
+         self._ultimo_status = None
+         self._ensaio = None  # ID de início, ID persistente e estado; nunca presume interrupção USB
+         self._reconciliar = None
++        self._catalogo = None  # operação extensa: somente no worker USB
+         self._ultima_consulta = 0.0
+         self._buffer = bytearray()
+         self._descartando = False
+@@ -175,6 +180,18 @@
+ 
+     def finalizar_ensaio(self):
+         self._acoes.put(("finalizar_ensaio", None))
++
++    def consultar_espaco(self):
++        self._acoes.put(("catalogo_espaco", None))
++
++    def listar_ensaios(self):
++        self._acoes.put(("catalogo_listar", None))
++
++    def consultar_ensaio(self, ensaio_id):
++        self._acoes.put(("catalogo_detalhes", validar_id(ensaio_id)))
++
++    def recuperar_ensaio(self, ensaio_id):
++        self._acoes.put(("catalogo_recuperar", validar_id(ensaio_id)))
+ 
+     def desconectar(self):
+         self._acoes.put(("desconectar", None))
+@@ -219,6 +236,7 @@
+         self._ultimo_status = None
+         self._ensaio = None
+         self._reconciliar = None
++        self._catalogo = None
+         self._identificacao_iniciada = monotonic()
+         self._identificacao_enviada = 0.0
+         self._publicar("conectando", porta=porta)
+@@ -229,6 +247,9 @@
+         if self._ensaio and self._ensaio.get("estado") not in ("encerrado", "rejeitado"):
+             self._publicar("ensaio_incerto", motivo=motivo or "Porta fechada; ensaio pode continuar no ESP32")
+         self._ensaio = None
++        if self._catalogo is not None:
++            self._publicar("catalogo_falha", motivo=motivo or "Operação interrompida; reconecte e reconsulte")
++        self._catalogo = None
+         porta = self._porta
+         self._porta = None
+         self._fase = "fechado"
+@@ -315,6 +336,141 @@
+         self._enviar(pedido)
+         self._publicar("operacao_iniciada", comando=comando, id=self._maior_id)
+ 
++    def _iniciar_catalogo(self, acao, ensaio_id=None):
++        if (self._fase != "pronto" or self._pedido is not None or self._catalogo is not None
++                or self._reconciliar or self._sessao is None):
++            self._publicar("catalogo_falha", motivo="USB ocupado; aguarde a consulta atual")
++            return
++        # Política conservadora da GUI: não consultar arquivos enquanto há aquisição.
++        if (self._ensaio and self._ensaio.get("estado") not in ("encerrado", "rejeitado")):
++            self._publicar("catalogo_falha", motivo="Aquisição ativa/incerta no worker; aguarde fechamento e STATUS")
++            return
++        if (not isinstance(self._ultimo_status, dict) or self._ultimo_status.get("estado") != "OCIOSO"
++                or self._ultimo_status.get("aquisicao", {}).get("ativa")
++                or self._ultimo_status.get("aquisicao", {}).get("preparando")
++                or self._ultimo_status.get("catalogo", {}).get("ocupado")
++                or self._ultimo_status.get("armazenamento", {}).get("pronto") is not True):
++            self._publicar("catalogo_falha", motivo="ESP32 não está ocioso ou há catálogo ocupado")
++            return
++        self._catalogo = {"acao": acao, "id": ensaio_id, "reinicios": 0}
++        self._publicar("catalogo_iniciado", acao=acao, ensaio_id=ensaio_id)
++        if acao == "listar":
++            self._catalogo["paginas"] = CatalogoPaginado()
++            self._enviar_catalogo_pedido("LISTAR_ENSAIOS", limite=4)
++        elif acao == "espaco":
++            self._enviar_catalogo_pedido("ESPACO")
++        else:
++            self._enviar_catalogo_pedido("CONSULTAR_ENSAIO", ensaio_id=ensaio_id)
++
++    def _enviar_catalogo_pedido(self, comando, **parametros):
++        if self._maior_id >= 4294967295:
++            raise FalhaUSB("IDs da sessão esgotados")
++        self._maior_id += 1
++        conteudo = {"protocolo": 2, "tipo": "comando", "sessao": self._sessao,
++                    "id": self._maior_id, "comando": comando, **parametros}
++        self._pedido = {"conteudo": conteudo, "id": self._maior_id, "comando": comando,
++                        "tentativas": 1, "expira": monotonic() + TIMEOUT_CATALOGO,
++                        "inicial": False, "catalogo": True}
++        self._enviar(conteudo)
++
++    def _falha_catalogo(self, motivo):
++        if self._catalogo is None:
++            return
++        self._catalogo = None
++        self._pedido = None
++        self._ultima_consulta = 0
++        self._publicar("catalogo_falha", motivo=str(motivo))
++
++    def _resposta_catalogo(self, msg):
++        pedido = self._pedido
++        comando = pedido["comando"]
++        if msg.get("ok") is not True:
++            self._falha_catalogo(f"{comando} rejeitado pelo ESP32")
++            return
++        if comando == "LISTAR_ENSAIOS":
++            if msg.get("fase") != "aceito":
++                self._falha_catalogo("LISTAR_ENSAIOS sem aceitação")
++            else:
++                pedido["expira"] = monotonic() + TIMEOUT_CATALOGO
++            return
++        if msg.get("fase") != "concluido":
++            self._falha_catalogo(f"{comando} sem conclusão")
++            return
++        self._pedido = None
++        try:
++            if comando == "ESPACO":
++                campos = ("total_bytes", "usado_bytes", "livre_bytes", "reserva_bytes")
++                if (any(type(msg.get(k)) is not int or msg[k] < 0 for k in campos)
++                        or msg.get("backend") != "LittleFS_interno"
++                        or msg["usado_bytes"] > msg["total_bytes"]
++                        or msg["livre_bytes"] != msg["total_bytes"] - msg["usado_bytes"]):
++                    raise ErroCatalogo("Resposta ESPACO inválida")
++                self._publicar("catalogo_espaco", espaco=msg)
++                self._catalogo = None
++            elif comando == "CONSULTAR_ENSAIO":
++                detalhe = validar_detalhe(msg.get("ensaio"), self._catalogo["id"])
++                self._publicar("catalogo_detalhes", detalhe=detalhe)
++                if self._catalogo["acao"] == "recuperar":
++                    recuperacao = Recuperacao(detalhe)
++                    self._catalogo["recuperacao"] = recuperacao
++                    self._enviar_catalogo_pedido("LER_AMOSTRAS", ensaio_id=recuperacao.id,
++                                                  inicio=1, limite=4)
++                else:
++                    self._catalogo = None
++                    self._publicar("catalogo_detalhes_fim")
++            elif comando == "LER_AMOSTRAS":
++                r = self._catalogo["recuperacao"]
++                fim = r.incorporar(msg, limite=4)
++                self._publicar("recuperacao_progresso", ensaio_id=r.id, recebidas=len(r.registros),
++                               total=r.total, invalidas=r.invalidos)
++                if fim:
++                    self._publicar("recuperacao_concluida", recuperacao=r)
++                    self._catalogo = None
++                else:
++                    self._enviar_catalogo_pedido("LER_AMOSTRAS", ensaio_id=r.id,
++                                                  inicio=r.proximo, limite=4)
++        except (ErroCatalogo, KeyError, TypeError, ValueError) as erro:
++            self._falha_catalogo(erro)
++
++    def _evento_catalogo(self, msg):
++        if (self._catalogo is None or self._pedido is None
++                or self._pedido["comando"] != "LISTAR_ENSAIOS"
++                or type(msg.get("id")) is not int or msg["id"] != self._pedido["id"]):
++            return False
++        if msg.get("codigo") == "CATALOGO_ALTERADO" and msg.get("fase") == "falhou":
++            self._reiniciar_paginacao_catalogo()
++            return True
++        if msg.get("codigo") != "LISTA_ENSAIOS" or msg.get("fase") != "concluido":
++            self._falha_catalogo(f"Falha na listagem: {msg.get('codigo', '?')}: {msg.get('descricao', '')}")
++            return True
++        self._pedido = None
++        try:
++            paginas = self._catalogo["paginas"]
++            mais = paginas.incorporar(msg)
++            self._publicar("catalogo_progresso", quantidade=len(paginas.itens), paginas=paginas.paginas)
++            if mais:
++                self._enviar_catalogo_pedido("LISTAR_ENSAIOS", limite=4,
++                                              apos=paginas.proximo, revisao=paginas.revisao)
++            else:
++                self._publicar("catalogo_lista", itens=list(paginas.itens), revisao=paginas.revisao)
++                self._catalogo = None
++        except (ErroCatalogo, KeyError, TypeError) as erro:
++            if "CATALOGO_ALTERADO" in str(erro):
++                self._reiniciar_paginacao_catalogo()
++            else:
++                self._falha_catalogo(erro)
++        return True
++
++    def _reiniciar_paginacao_catalogo(self):
++        if self._catalogo is None or self._catalogo.get("reinicios", 0) >= 1:
++            self._falha_catalogo("CATALOGO_ALTERADO: atualização instável; repita a consulta")
++            return
++        self._catalogo["reinicios"] += 1
++        self._catalogo["paginas"] = CatalogoPaginado()
++        self._pedido = None
++        self._publicar("catalogo_progresso", quantidade=0, paginas=0)
++        self._enviar_catalogo_pedido("LISTAR_ENSAIOS", limite=4)
++
+     def _finalizar_operacao(self, resultado, descricao=""):
+         """Operação só fica reconciliada quando um novo STATUS retornar."""
+         pedido = self._pedido
+@@ -334,6 +490,9 @@
+             self._publicar("operacao_interrompida", comando=self._pedido["comando"], motivo=motivo)
+         self._pedido = None
+         self._reconciliar = None
++        if self._catalogo is not None:
++            self._publicar("catalogo_falha", motivo="Sessão mudou; resultado parcial descartado")
++            self._catalogo = None
+         self._ultimo_status = None
+         self._sessao = None
+         self._identidade = None
+@@ -388,6 +547,12 @@
+             if codigo == "SESSAO_INVALIDA" or (msg.get("sessao") not in (None, self._sessao)):
+                 self._reiniciar_identificacao("ESP32 informou sessão inválida/divergente; identificando novamente")
+             elif self._pedido is not None and msg.get("id") == self._pedido["id"]:
++                if self._pedido.get("catalogo"):
++                    if codigo == "CATALOGO_ALTERADO" and self._catalogo and self._catalogo["acao"] == "listar":
++                        self._reiniciar_paginacao_catalogo()
++                    else:
++                        self._falha_catalogo(f"{codigo}: {descricao}")
++                    return
+                 if self._pedido["inicial"]:
+                     raise FalhaUSB(f"STATUS inicial rejeitado: {codigo}: {descricao}")
+                 if self._pedido["comando"] == "TARA" and codigo in ("HX711_TARA_TIMEOUT",):
+@@ -404,6 +569,8 @@
+             self._reiniciar_identificacao("Sessão USB divergente; verificando reinício do ESP32")
+             return
+         if tipo == "evento":
++            if self._evento_catalogo(msg):
++                return
+             self._publicar("evento_esp", mensagem=msg)
+             if self._ensaio and type(msg.get("id")) is int and msg["id"] == self._ensaio["id_inicio"]:
+                 resumo = msg.get("ensaio")
+@@ -437,6 +604,9 @@
+         comando = pedido["comando"]
+         if msg.get("comando") != comando:
+             return
++        if pedido.get("catalogo"):
++            self._resposta_catalogo(msg)
++            return
+         if comando == "STATUS":
+             if msg.get("ok") is not True or msg.get("fase") != "concluido":
+                 raise FalhaUSB("STATUS não foi concluído com sucesso")
+@@ -551,8 +721,12 @@
+         elif self._pedido is not None and agora >= self._pedido["expira"]:
+             pedido = self._pedido
+             comando = pedido["comando"]
+-            tentativas = TENTATIVAS_TARA if comando == "TARA" else TENTATIVAS_STATUS
++            tentativas = (TENTATIVAS_CATALOGO if pedido.get("catalogo") else
++                         TENTATIVAS_TARA if comando == "TARA" else TENTATIVAS_STATUS)
+             if pedido["tentativas"] >= tentativas:
++                if pedido.get("catalogo"):
++                    self._falha_catalogo(f"Timeout de {comando}; resultado parcial descartado")
++                    return
+                 if comando == "STATUS":
+                     raise FalhaUSB("Sem resposta ao STATUS (timeout após retransmissões idênticas)")
+                 if comando == "INICIAR":
+@@ -562,7 +736,8 @@
+                 # Retransmissão idêntica, preservando idempotência do firmware.
+                 self._enviar(pedido["conteudo"])
+                 pedido["tentativas"] += 1
+-                pedido["expira"] = monotonic() + (TIMEOUT_TARA_TERMINAL if comando == "TARA" else TIMEOUT_STATUS if comando == "STATUS" else TIMEOUT_OPERACAO)
++                pedido["expira"] = monotonic() + (TIMEOUT_CATALOGO if pedido.get("catalogo") else
++                    TIMEOUT_TARA_TERMINAL if comando == "TARA" else TIMEOUT_STATUS if comando == "STATUS" else TIMEOUT_OPERACAO)
+         elif (self._fase == "pronto" and self._pedido is None
+               and agora - self._ultima_consulta >= INTERVALO_MONITORAMENTO):
+             self._enviar_status()
+@@ -593,6 +768,8 @@
+                     self._enviar_operacao("INICIAR", **argumento)
+                 elif acao == "finalizar_ensaio":
+                     self._enviar_operacao("FINALIZAR")
++                elif acao in ("catalogo_espaco", "catalogo_listar", "catalogo_detalhes", "catalogo_recuperar"):
++                    self._iniciar_catalogo(acao.removeprefix("catalogo_"), argumento)
+                 if self._serial is not None:
+                     # Uma leitura curta, mesmo em USB com fluxo fragmentado.
+                     tamanho = min(256, max(1, int(self._serial.in_waiting)))
+--- usb03_v011/main.py
++++ usb04_v01/main.py
+@@ -14,6 +14,7 @@
+ from confirmacao_motor import ConfirmacaoMotor
+ from componentes import PainelRolavel
+ from memoria import AbaMemoria
++from memoria_usb import AbaMemoriaUSB
+ from dados_memoria import MemoriaDemonstracao
+ from perfis_calibracao import BancoPerfis
+ from calibracao import AbaCalibracao
+@@ -22,7 +23,7 @@
+ from aquisicao_usb import AmostrasAoVivo, validar_metadados, validar_encerramento
+ 
+ 
+-VERSAO = "06 / USB 03.1"
++VERSAO = "06 / USB 04.0"
+ 
+ 
+ def formatar_tempo(segundos):
+@@ -217,7 +218,7 @@
+         self.titulo.grid(row=0, column=0, sticky="w")
+         self.subtitulo = ttk.Label(
+             self.bloco_titulo,
+-            text="Ensaios USB reais · Outras funções em demonstração",
++            text="Ensaios e memória ESP32 via USB · Calibração não metrologicamente comprovada",
+             style="Secundario.TLabel",
+         )
+         self.subtitulo.grid(row=1, column=0, sticky="w", pady=(5, 0))
+@@ -265,8 +266,16 @@
+         self.area_principal.rowconfigure(2, weight=1)
+         self._criar_resumo()
+         self.area_principal.bind("<Configure>", lambda evento: self._agendar_layout())
+-        self.aba_memoria = AbaMemoria(self.abas, self, self.banco_memoria)
+-        self.abas.add(self.aba_memoria, text="Memória de testes")
++        self.memoria_container = ttk.Frame(self.abas, style="Fundo.TFrame", padding=(0, 12, 0, 0))
++        self.memoria_container.columnconfigure(0, weight=1)
++        self.memoria_container.rowconfigure(0, weight=1)
++        self.subabas_memoria = ttk.Notebook(self.memoria_container, style="Bancada.TNotebook")
++        self.subabas_memoria.grid(row=0, column=0, sticky="nsew")
++        self.aba_memoria_real = AbaMemoriaUSB(self.subabas_memoria, self)
++        self.subabas_memoria.add(self.aba_memoria_real, text="ESP32 · LittleFS real")
++        self.aba_memoria = AbaMemoria(self.subabas_memoria, self, self.banco_memoria)
++        self.subabas_memoria.add(self.aba_memoria, text="Exemplos (demonstração)")
++        self.abas.add(self.memoria_container, text="Memória de testes")
+         self.aba_calibracao = AbaCalibracao(self.abas, self, self.banco_perfis)
+         self.abas.add(self.aba_calibracao, text="Calibração")
+ 
+@@ -436,8 +445,8 @@
+         self.moldura_motor = tk.Frame(painel, bd=0, padx=2, pady=2)
+         self.moldura_motor.grid(row=14, column=0, sticky="ew", pady=(12, 0))
+         self.botao_motor = ttk.Button(
+-            self.moldura_motor, text="Iniciar motor", style="Motor.TButton",
+-            command=self._solicitar_inicio_motor,
++            self.moldura_motor, text="Iniciar motor (indisponível)", style="Motor.TButton",
++            command=self._solicitar_inicio_motor, state="disabled",
+         )
+         self.botao_motor.pack(fill="x")
+ 
+@@ -661,6 +670,20 @@
+         self._atualizar_controles_calibracao_usb()
+         self.comunicacao_usb.executar_tara()
+ 
++    def _atualizar_controles_memoria_usb(self):
++        """Habilita leitura REAL apenas com estado confirmado e nenhuma operação em curso."""
++        if not hasattr(self, "aba_memoria_real"):
++            return
++        status = self.usb_status_real if isinstance(self.usb_status_real, dict) else {}
++        livre = (self.usb_pronto and self.usb_operacao_pendente is None
++                 and self.usb_aquisicao_estado == "parado" and not self.em_teste
++                 and status.get("estado") == "OCIOSO"
++                 and status.get("armazenamento", {}).get("pronto") is True
++                 and not status.get("aquisicao", {}).get("ativa")
++                 and not status.get("aquisicao", {}).get("preparando")
++                 and not status.get("catalogo", {}).get("ocupado"))
++        self.aba_memoria_real.atualizar_estado(self.usb_pronto, livre)
++
+     def _atualizar_controles_ensaio(self):
+         motivo = permitir_inicio(self.usb_status_real)
+         pode_iniciar = (self.usb_pronto and self.usb_operacao_pendente is None
+@@ -680,6 +703,7 @@
+         else:
+             texto = f"Início bloqueado: {motivo}."
+         self.inicio_bloqueio_texto.set(texto)
++        self._atualizar_controles_memoria_usb()
+ 
+     def _estado_ensaio_incerto(self, motivo):
+         if self.usb_aquisicao_estado in ("solicitado", "preparando", "ativo", "finalizando", "incerto"):
+@@ -743,7 +767,10 @@
+             except queue.Empty:
+                 break
+             tipo = evento["tipo"]
++            if tipo.startswith("catalogo_") or tipo.startswith("recuperacao_"):
++                self.aba_memoria_real.receber_evento(evento)
+             if tipo == "conectando":
++                self.aba_memoria_real.invalidar_sessao()
+                 self._estado_ensaio_incerto("Nova identificação USB")
+                 self.usb_pronto = False
+                 self.usb_status_real = None
+@@ -899,6 +926,7 @@
+                 self.feedback.set(f"Falha USB: {evento['mensagem']}")
+                 self.usb_informacoes.set(f"Falha USB: {evento['mensagem']}")
+             elif tipo == "desconectado":
++                self.aba_memoria_real.invalidar_sessao()
+                 self._estado_ensaio_incerto("USB desconectado")
+                 self.usb_pronto = False
+                 self.usb_status_real = None
+@@ -947,8 +975,8 @@
+             self._atualizar_controles_calibracao_usb()
+ 
+     def abrir_memoria(self):
+-        self.abas.select(self.aba_memoria)
+-        self.aba_memoria.mostrar_lista()
++        self.abas.select(self.memoria_container)
++        self.subabas_memoria.select(self.aba_memoria_real)
+ 
+     @staticmethod
+     def _mudar_foco(widget, direcao):
+@@ -1081,10 +1109,8 @@
+         self.feedback.set("Visualização limpa; ensaios no ESP32 permanecem intactos.")
+ 
+     def _solicitar_inicio_motor(self):
+-        if self._confirmacao_motor is not None and self._confirmacao_motor.winfo_exists():
+-            self._confirmacao_motor.lift()
+-            return
+-        self._confirmacao_motor = ConfirmacaoMotor(self, self._confirmar_inicio_motor)
++        """USB04: ignição não disponível. Nenhum acionamento elétrico ou comando USB."""
++        self.feedback.set("Ignição indisponível neste protótipo; motor fisicamente desconectado.")
+ 
+     def _confirmar_inicio_motor(self):
+         """Conclusão da confirmação visual; não contém comando de ignição."""
+--- usb03_v011/LEIA_ME.md
++++ usb04_v01/LEIA_ME.md
+@@ -1,3 +1,15 @@
++# USB 04 v0.1 — Catálogo e recuperação LittleFS
++
++Esta é a **versão ativa** da interface Python Etapa 06, construída sobre a USB03 v0.1.1 aprovada com ressalvas no Checkpoint 10. O firmware do ESP32 V0.17.1 R1 **não é modificado**.
++
++No Windows: `py -m pip install -r requirements-usb04.txt`, depois `INICIAR.bat`. Conecte a COM do ESP32 e aguarde STATUS; em **Memória de testes** abra **ESP32 · LittleFS real**, consulte o espaço, atualize catálogo, selecione um arquivo, consulte detalhes e recupere as amostras. Só após recuperar integralmente, salve CSV ou JSON localmente. Os dados originais permanecem na Flash do ESP32.
++
++A subaba **Exemplos (demonstração)** é independente da Flash e nunca modifica registros reais. Motor/ignição indisponíveis: manter circuito fisicamente desconectado. Não há exclusão USB04. Veja `USB04_VALIDACAO.md` (roteiro físico), `USB04_ALTERACOES.md` e `USB04_TESTES_EXECUTADOS.txt`. A diferença 297/295 da USB03 aguarda recuperação física deste arquivo.
++
++---
++
++## Documentação histórica preservada
++
+ # Interface Bancada — Etapa 06 + USB 03 v0.1.1
+ 
+ Interface em Python/Tkinter com empuxo padronizado em kgf e uma janela de log de erros. O formulário de calibração não tem campo de offset nem seletor de unidade. Importação, exportação e exclusão de perfis foram mantidas. A USB 01 identifica o ESP32 e consulta STATUS. A USB 02 permite enviar explicitamente o coeficiente de um perfil local, consultar calibração e executar TARA assíncrona. A USB 03 integra início, parada e amostras reais. A v0.1.1 reforça o bloqueio de início se as pré-condições não estiverem confirmadas no ESP32.
+--- usb03_v011/VERSAO.txt
++++ usb04_v01/VERSAO.txt
+@@ -1,9 +1,7 @@
+-Projeto TCC BRAVO / UNIVAP — Interface de bancada
+-Versão ativa: Etapa 06 + USB 03 v0.1.1 (trava operacional reforçada)
+-Base preservada: Interface_Bancada_Etapa06_USB03_v01.zip (USB 03 v0.1)
+-Firmware de referência: ESP32 V0.17.1 R1 — INALTERADO — LittleFS interno — USB JSON v2
+-Alteração localizada: botão Iniciar bloqueado se calibração/tara não forem confirmadas no STATUS.
+-Estado: IMPLEMENTADO e VALIDADO EM SOFTWARE; validação física da trava v0.1.1 PENDENTE.
+-Atenção: validação operacional não equivale à calibração metrológica (coeficiente provisório não calibrado).
+-Não foram integrados ignição, exportação, catálogo/recuperação, LoRa receptor ou Flash externa.
+-Consulte USB03_1_TRAVA_INICIO.md e USB03_VALIDACAO.md.
++Interface Bancada de Empuxo — Etapa 06 + integração USB 04 v0.1
++17/11/2026
++Baseline: USB 03 v0.1.1 (Checkpoint 10), aprovado com ressalvas.
++Firmware ESP32 V0.17.1 R1: INALTERADO; LittleFS interno, formato 3, USB JSON v2.
++USB04: catálogo real e recuperação por blocos (até 4), exportação CSV/JSON.
++Estado: IMPLEMENTADO / VALIDADO EM SOFTWARE; VALIDACAO FISICA PENDENTE.
++Ignicao e motor fora do escopo; botão indisponível.
+--- /dev/null
++++ usb04_v01/catalogo_usb.py
+@@ -0,0 +1,198 @@
++"""USB 04: validação estrita e não destrutiva do catálogo LittleFS (sem GUI/serial).
++
++Mantém cada slot, inclusive CRC inválido, exatamente na ordem e com índice original.
++Nenhum valor inválido é reconstruído ou interpolado.
++"""
++from __future__ import annotations
++
++import csv
++import json
++import math
++import re
++from pathlib import Path
++
++_ID = re.compile(r"[A-Za-z0-9_-]{1,31}\Z")
++CONDICOES = {"concluido", "incompleto", "legado", "nao_suportado", "indisponivel", "em_andamento"}
++
++
++class ErroCatalogo(ValueError):
++    pass
++
++
++def _inteiro(valor, minimo=0, maximo=4294967295):
++    return type(valor) is int and minimo <= valor <= maximo
++
++
++def validar_id(ensaio_id):
++    if not isinstance(ensaio_id, str) or not _ID.fullmatch(ensaio_id):
++        raise ErroCatalogo("Identificador de ensaio inválido")
++    return ensaio_id
++
++
++def validar_resumo(item):
++    if not isinstance(item, dict):
++        raise ErroCatalogo("Resumo do catálogo inválido")
++    ident = validar_id(item.get("ensaio_id"))
++    if item.get("condicao") not in CONDICOES:
++        raise ErroCatalogo(f"Condição desconhecida em {ident}")
++    if not _inteiro(item.get("amostras_disponiveis")) or not _inteiro(item.get("bytes")):
++        raise ErroCatalogo("Contagem ou tamanho inválido no catálogo")
++    if not _inteiro(item.get("formato")) or not isinstance(item.get("nome"), str):
++        raise ErroCatalogo("Versão/nome inválidos no catálogo")
++    if type(item.get("em_uso")) is not bool:
++        raise ErroCatalogo("Proteção de arquivo ausente")
++    return dict(item)
++
++
++class CatalogoPaginado:
++    def __init__(self):
++        self.itens = []
++        self.revisao = None
++        self.proximo = ""
++        self.ids = set()
++        self.paginas = 0
++
++    def incorporar(self, evento):
++        if (not isinstance(evento, dict) or evento.get("codigo") != "LISTA_ENSAIOS"
++                or evento.get("fase") != "concluido" or not _inteiro(evento.get("catalogo_revisao"), 1)
++                or type(evento.get("mais")) is not bool or not isinstance(evento.get("ensaios"), list)
++                or not isinstance(evento.get("apos"), str) or not isinstance(evento.get("proximo"), str)):
++            raise ErroCatalogo("Página do catálogo incompleta/inválida")
++        rev = evento["catalogo_revisao"]
++        if self.revisao is not None and rev != self.revisao:
++            raise ErroCatalogo("CATALOGO_ALTERADO: revisão mudou durante paginação")
++        if evento["apos"] != self.proximo:
++            raise ErroCatalogo("Cursor do catálogo não corresponde à solicitação")
++        novos = evento["ensaios"]
++        if len(novos) > 4:
++            raise ErroCatalogo("Página ultrapassa 4 registros")
++        resumos = [validar_resumo(i) for i in novos]
++        ids = [r["ensaio_id"] for r in resumos]
++        if any(i <= self.proximo for i in ids) or ids != sorted(ids) or len(ids) != len(set(ids)):
++            raise ErroCatalogo("IDs fora de ordem ou duplicados")
++        if any(i in self.ids for i in ids):
++            raise ErroCatalogo("Registro duplicado em páginas diferentes")
++        esperado = ids[-1] if ids else self.proximo
++        if evento["proximo"] != esperado or (evento["mais"] and not ids):
++            raise ErroCatalogo("Cursor/progresso inválido do catálogo")
++        if self.paginas >= 5000:
++            raise ErroCatalogo("Limite defensivo de páginas excedido")
++        self.revisao = rev
++        self.ids.update(ids)
++        self.itens.extend(resumos)
++        self.proximo = esperado
++        self.paginas += 1
++        return evento["mais"]
++
++
++def validar_detalhe(item, esperado):
++    validar_resumo(item)
++    if item["ensaio_id"] != esperado or type(item.get("leitura_suportada")) is not bool:
++        raise ErroCatalogo("Detalhes não correspondem ao ensaio ou suporte ausente")
++    if type(item.get("fechamento_confirmado")) is not bool:
++        raise ErroCatalogo("Estado do fechamento ausente")
++    if item.get("integridade_amostras") != "verificada_por_bloco":
++        raise ErroCatalogo("Política de integridade desconhecida")
++    for chave in ("duracao_ms", "duracao_observada_ms", "amostras_confirmadas_no_fim"):
++        if item.get(chave) is not None and not _inteiro(item[chave]):
++            raise ErroCatalogo(f"Campo inválido: {chave}")
++    return dict(item)
++
++
++class Recuperacao:
++    def __init__(self, detalhe):
++        self.detalhe = dict(detalhe)
++        self.id = validar_id(detalhe["ensaio_id"])
++        self.total = detalhe["amostras_disponiveis"]
++        if not detalhe["leitura_suportada"] or detalhe["condicao"] in ("legado", "nao_suportado", "em_andamento", "indisponivel"):
++            raise ErroCatalogo("Arquivo preservado, mas leitura USB em blocos não suportada")
++        self.proximo = 1
++        self.registros = []
++        self.invalidos = 0
++        self.concluida = False
++
++    def incorporar(self, msg, limite=4):
++        if self.concluida:
++            raise ErroCatalogo("Recuperação já encerrada")
++        inicio = self.proximo
++        if (not isinstance(msg, dict) or msg.get("comando") != "LER_AMOSTRAS"
++                or msg.get("ok") is not True or msg.get("fase") != "concluido"
++                or msg.get("ensaio_id") != self.id or msg.get("bloco_id") != f"{self.id}:{inicio}:{limite}"
++                or not _inteiro(msg.get("inicio"), 1) or msg["inicio"] != inicio
++                or not _inteiro(msg.get("total_disponivel")) or msg["total_disponivel"] != self.total
++                or msg.get("condicao") != self.detalhe["condicao"]):
++            raise ErroCatalogo("Identidade, total ou bloco incompatíveis (arquivo pode ter mudado)")
++        arr = msg.get("amostras")
++        if not isinstance(arr, list) or not _inteiro(msg.get("quantidade"), 0, limite) or len(arr) != msg["quantidade"]:
++            raise ErroCatalogo("Quantidade de amostras do bloco inválida")
++        quantidade_esperada = min(limite, max(0, self.total - inicio + 1))
++        if len(arr) != quantidade_esperada or not _inteiro(msg.get("proximo"), 1) or msg["proximo"] != inicio + len(arr):
++            raise ErroCatalogo("Lacuna, quantidade inesperada ou próximo índice inválido")
++        fim = msg["proximo"] > self.total
++        if type(msg.get("fim")) is not bool or msg["fim"] != fim:
++            raise ErroCatalogo("Marcador fim inconsistente")
++        erros = 0
++        novos = []
++        for indice, raw in enumerate(arr, inicio):
++            if not isinstance(raw, dict) or raw.get("indice") != indice or type(raw.get("valida")) is not bool:
++                raise ErroCatalogo("Índice repetido, ausente ou validade indefinida")
++            if raw["valida"]:
++                t, f = raw.get("tempo_ms"), raw.get("empuxo_kgf")
++                if (not _inteiro(t) or type(f) not in (int, float) or not math.isfinite(f)):
++                    raise ErroCatalogo("Registro válido sem tempo/valor finitos")
++                novos.append({"indice": indice, "valida": True, "tempo_ms": t, "empuxo_kgf": f})
++            else:
++                erros += 1
++                if "tempo_ms" in raw or "empuxo_kgf" in raw:
++                    raise ErroCatalogo("Registro com CRC inválido não pode ter valor inventado")
++                if not isinstance(raw.get("codigo"), str) or not isinstance(raw.get("descricao"), str):
++                    raise ErroCatalogo("Registro inválido sem diagnóstico")
++                novos.append({"indice": indice, "valida": False, "codigo": raw["codigo"],
++                              "origem": raw.get("origem", ""), "descricao": raw["descricao"]})
++        if not _inteiro(msg.get("erros"), 0, limite) or erros != msg["erros"]:
++            raise ErroCatalogo("Contagem de erros por CRC inconsistente")
++        self.registros.extend(novos)
++        self.invalidos += erros
++        self.proximo = msg["proximo"]
++        self.concluida = fim
++        return fim
++
++    def dados(self):
++        if not self.concluida or len(self.registros) != self.total:
++            raise ErroCatalogo("Recuperação incompleta; exportação bloqueada")
++        return {"origem": "ESP32 LittleFS USB04", "metadados": dict(self.detalhe),
++                "validacao_metrologica": "nao_verificada_pela_interface",
++                "integridade_amostras": "verificada_por_bloco_no_ESP32",
++                "slots_recuperados": len(self.registros), "slots_invalidos": self.invalidos,
++                "amostras": list(self.registros)}
++
++
++def exportar_json(recuperacao, caminho):
++    dados = recuperacao.dados()
++    Path(caminho).write_text(json.dumps(dados, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
++
++
++def exportar_csv(recuperacao, caminho):
++    """CSV com metadados repetidos por amostra e linha de metadados para ensaio vazio.
++
++    Valores/tempos inválidos ficam em branco; nunca são interpolados.
++    """
++    dados = recuperacao.dados()
++    meta = dados["metadados"]
++    campos = ["ensaio_id", "nome", "data", "condicao", "formato", "coeficiente_contagens_kgf",
++              "tara_interna", "fechamento_confirmado", "amostras_disponiveis",
++              "validacao_metrologica", "indice", "valida", "tempo_ms", "empuxo_kgf",
++              "codigo", "origem", "descricao"]
++    prefixo = [recuperacao.id, meta.get("nome", ""), meta.get("data", ""),
++               meta.get("condicao", ""), meta.get("formato", ""), meta.get("coeficiente", ""),
++               meta.get("tara_interna", ""), meta.get("fechamento_confirmado", ""),
++               meta.get("amostras_disponiveis", ""), dados["validacao_metrologica"]]
++    with open(caminho, "w", encoding="utf-8-sig", newline="") as arquivo:
++        w = csv.writer(arquivo, delimiter=";")
++        w.writerow(campos)
++        if not dados["amostras"]:
++            w.writerow(prefixo + ["", "", "", "", "", "", ""])
++        for item in dados["amostras"]:
++            w.writerow(prefixo + [item["indice"], str(item["valida"]).lower(),
++                        item.get("tempo_ms", ""), item.get("empuxo_kgf", ""),
++                        item.get("codigo", ""), item.get("origem", ""), item.get("descricao", "")])
+--- /dev/null
++++ usb04_v01/memoria_usb.py
+@@ -0,0 +1,276 @@
++"""USB 04 — painel REAL de leitura LittleFS, separado da memória demonstrativa."""
++import tkinter as tk
++from tkinter import ttk, filedialog, messagebox
++
++from catalogo_usb import exportar_csv, exportar_json
++
++
++class AbaMemoriaUSB(ttk.Frame):
++    """Só usa eventos/intenções; I/O UART é exclusivo de ComunicacaoUSB."""
++
++    def __init__(self, parent, app):
++        super().__init__(parent, style="Painel.TFrame", padding=12)
++        self.app = app
++        self.itens = {}
++        self.detalhe = None
++        self.recuperacao = None
++        self.busy = False
++        self.pronto = False
++        self._id_selecionado = None
++        self.estado = tk.StringVar(self, value="Conecte o ESP32 e consulte a memória. Somente leitura.")
++        self.espaco = tk.StringVar(self, value="LittleFS: espaço ainda não consultado")
++        self.metadados = tk.StringVar(self, value="Selecione um ensaio para consultar os metadados.")
++        self.columnconfigure(0, weight=1)
++        self.rowconfigure(3, weight=2)
++        self.rowconfigure(6, weight=1)
++        ttk.Label(self, text="Memória real do ESP32 · LittleFS", style="Secao.TLabel").grid(
++            row=0, column=0, sticky="w")
++        ttk.Label(self, text="Consulta e recuperação não destrutivas; nenhum registro é apagado.",
++                  style="Discreto.TLabel").grid(row=1, column=0, sticky="w", pady=(4, 8))
++        acoes = ttk.Frame(self, style="Painel.TFrame")
++        acoes.grid(row=2, column=0, sticky="ew", pady=(0, 8))
++        for c in range(4):
++            acoes.columnconfigure(c, weight=1)
++        self.botao_listar = ttk.Button(acoes, text="Atualizar catálogo", command=self.listar, style="Primario.TButton")
++        self.botao_listar.grid(row=0, column=0, sticky="ew", padx=2)
++        self.botao_espaco = ttk.Button(acoes, text="Consultar espaço", command=self.consultar_espaco, style="Acao.TButton")
++        self.botao_espaco.grid(row=0, column=1, sticky="ew", padx=2)
++        self.botao_detalhe = ttk.Button(acoes, text="Ver detalhes", command=self.consultar_detalhes, style="Acao.TButton")
++        self.botao_detalhe.grid(row=0, column=2, sticky="ew", padx=2)
++        self.botao_recuperar = ttk.Button(acoes, text="Recuperar amostras", command=self.recuperar, style="Acao.TButton")
++        self.botao_recuperar.grid(row=0, column=3, sticky="ew", padx=2)
++
++        lista = ttk.Frame(self, style="Painel.TFrame")
++        lista.grid(row=3, column=0, sticky="nsew")
++        lista.columnconfigure(0, weight=1)
++        lista.rowconfigure(0, weight=1)
++        self.tabela = ttk.Treeview(lista, columns=("condicao", "formato", "qtd", "nome"),
++                                  show="tree headings", selectmode="browse", style="Memoria.Treeview", height=5)
++        self.tabela.heading("#0", text="ID no ESP32")
++        self.tabela.column("#0", width=220, stretch=True)
++        for coluna, label, largura in (("condicao", "Condição", 125), ("formato", "Formato", 65),
++                                       ("qtd", "Slots", 65), ("nome", "Nome declarado", 200)):
++            self.tabela.heading(coluna, text=label)
++            self.tabela.column(coluna, width=largura, minwidth=50, stretch=coluna == "nome")
++        self.tabela.grid(row=0, column=0, sticky="nsew")
++        sb = ttk.Scrollbar(lista, orient="vertical", command=self.tabela.yview)
++        sb.grid(row=0, column=1, sticky="ns")
++        self.tabela.configure(yscrollcommand=sb.set)
++        self.tabela.bind("<<TreeviewSelect>>", self._selecionar)
++        ttk.Label(self, textvariable=self.espaco, style="Discreto.TLabel").grid(
++            row=4, column=0, sticky="w", pady=(8, 2))
++        info = ttk.Label(self, textvariable=self.metadados, style="Discreto.TLabel",
++                         wraplength=1000, justify="left")
++        info.grid(row=5, column=0, sticky="ew", pady=(0, 6))
++        sub = ttk.Frame(self, style="Painel.TFrame")
++        sub.grid(row=6, column=0, sticky="nsew")
++        sub.columnconfigure(0, weight=1)
++        sub.rowconfigure(0, weight=1)
++        self.amostras = ttk.Treeview(sub, columns=("indice", "validade", "tempo", "valor", "falha"),
++                                    show="headings", style="Memoria.Treeview", height=4)
++        for col, lbl, w in (("indice", "Índice", 75), ("validade", "CRC", 65),
++                            ("tempo", "Tempo ESP32 (ms)", 130), ("valor", "Leitura (não calibrada)*", 180),
++                            ("falha", "Diagnóstico", 230)):
++            self.amostras.heading(col, text=lbl)
++            self.amostras.column(col, width=w, minwidth=60, stretch=col == "falha")
++        self.amostras.grid(row=0, column=0, sticky="nsew")
++        sb2 = ttk.Scrollbar(sub, orient="vertical", command=self.amostras.yview)
++        sb2.grid(row=0, column=1, sticky="ns")
++        self.amostras.configure(yscrollcommand=sb2.set)
++        baixo = ttk.Frame(self, style="Painel.TFrame")
++        baixo.grid(row=7, column=0, sticky="ew", pady=(8, 2))
++        baixo.columnconfigure(0, weight=1)
++        ttk.Label(baixo, textvariable=self.estado, style="Discreto.TLabel", justify="left").grid(row=0, column=0, sticky="w")
++        self.botao_csv = ttk.Button(baixo, text="Salvar CSV", command=lambda: self.salvar("csv"))
++        self.botao_csv.grid(row=0, column=1, padx=4)
++        self.botao_json = ttk.Button(baixo, text="Salvar JSON", command=lambda: self.salvar("json"))
++        self.botao_json.grid(row=0, column=2, padx=4)
++        ttk.Label(self, text="* A interface não comprova calibração metrológica. O coeficiente gravado está nos metadados.",
++                  style="Discreto.TLabel").grid(row=8, column=0, sticky="w")
++        self._atualizar_botoes()
++
++    def invalidar_sessao(self):
++        """Não reutiliza catálogo remoto depois de reboot/queda de USB.
++
++        Uma recuperação JÁ concluída permanece exportável como cópia local;
++        parcial é descartada sem transformar lacunas em medições.
++        """
++        self.pronto = False
++        self.busy = False
++        self.itens.clear()
++        self.tabela.delete(*self.tabela.get_children())
++        self._id_selecionado = None
++        self.detalhe = None
++        if self.recuperacao is None or not self.recuperacao.concluida:
++            self.recuperacao = None
++            self._limpar_amostras()
++        self.metadados.set("Sessão mudou; atualize catálogo antes de nova consulta.")
++        self.estado.set("Conexão reiniciada. Consulta remota inválida; arquivos do ESP32 preservados.")
++        self._atualizar_botoes()
++
++    def atualizar_estado(self, pronto, disponivel):
++        self.pronto = bool(pronto and disponivel)
++        self._atualizar_botoes()
++
++    def _atualizar_botoes(self):
++        livre = self.pronto and not self.busy
++        selecionado = self._selecionado() is not None
++        for botao in (self.botao_listar, self.botao_espaco):
++            botao.state(["!disabled"] if livre else ["disabled"])
++        self.botao_detalhe.state(["!disabled"] if livre and selecionado else ["disabled"])
++        item = self.itens.get(self._selecionado()) if selecionado else None
++        recuperavel = (item is not None and item.get("condicao") in ("concluido", "incompleto")
++                       and item.get("em_uso") is False)
++        self.botao_recuperar.state(["!disabled"] if livre and recuperavel else ["disabled"])
++        exportavel = self.recuperacao is not None and self.recuperacao.concluida and not self.busy
++        for botao in (self.botao_csv, self.botao_json):
++            botao.state(["!disabled"] if exportavel else ["disabled"])
++
++    def _selecionado(self):
++        ids = self.tabela.selection()
++        return ids[0] if ids else None
++
++    def _selecionar(self, _=None):
++        novo = self._selecionado()
++        if novo != self._id_selecionado:
++            self._id_selecionado = novo
++            self.recuperacao = None
++            self.detalhe = None
++            self.metadados.set("Selecione Ver detalhes ou Recuperar amostras.")
++            self._limpar_amostras()
++        self._atualizar_botoes()
++
++    def _limpar_amostras(self):
++        itens = self.amostras.get_children()
++        if itens:
++            self.amostras.delete(*itens)
++
++    def _iniciar(self, texto):
++        self.busy = True
++        self.estado.set(texto)
++        self._atualizar_botoes()
++
++    def listar(self):
++        if not self.pronto or self.busy:
++            return
++        self._iniciar("Lendo páginas do catálogo...")
++        self.app.comunicacao_usb.listar_ensaios()
++
++    def consultar_espaco(self):
++        if not self.pronto or self.busy:
++            return
++        self._iniciar("Consultando espaço LittleFS...")
++        self.app.comunicacao_usb.consultar_espaco()
++
++    def consultar_detalhes(self):
++        ident = self._selecionado()
++        if ident is None or not self.pronto or self.busy:
++            return
++        self._iniciar(f"Consultando metadados de {ident}...")
++        self.app.comunicacao_usb.consultar_ensaio(ident)
++
++    def recuperar(self):
++        ident = self._selecionado()
++        if ident is None or not self.pronto or self.busy:
++            return
++        if self.itens.get(ident, {}).get("condicao") not in ("concluido", "incompleto") or self.itens[ident].get("em_uso"):
++            self.estado.set("Arquivo preservado; recuperação indisponível para esta condição.")
++            return
++        self.recuperacao = None
++        self._limpar_amostras()
++        self._iniciar(f"Recuperando {ident} em blocos de até quatro...")
++        self.app.comunicacao_usb.recuperar_ensaio(ident)
++
++    def receber_evento(self, evento):
++        tipo = evento["tipo"]
++        if tipo == "catalogo_iniciado":
++            self.busy = True
++        elif tipo == "catalogo_progresso":
++            self.estado.set(f"Catálogo: {evento['quantidade']} entradas em {evento['paginas']} página(s)...")
++        elif tipo == "catalogo_lista":
++            self.itens = {d["ensaio_id"]: d for d in evento["itens"]}
++            self.tabela.delete(*self.tabela.get_children())
++            for ident, it in self.itens.items():
++                self.tabela.insert("", "end", iid=ident, text=ident,
++                                   values=(it["condicao"], it["formato"],
++                                           it["amostras_disponiveis"], it["nome"]))
++            self._id_selecionado = None
++            self.detalhe = None
++            self.recuperacao = None
++            self._limpar_amostras()
++            self.metadados.set("Selecione um registro para consultar detalhes (sem apagar dados).")
++            self.estado.set(f"Catálogo completo: {len(self.itens)} arquivos. Revisão {evento['revisao']}.")
++            self.busy = False
++        elif tipo == "catalogo_espaco":
++            v = evento["espaco"]
++            self.espaco.set(f"LittleFS: total {v['total_bytes']} B; usado {v['usado_bytes']} B; "
++                            f"livre {v['livre_bytes']} B; reserva {v['reserva_bytes']} B.")
++            self.estado.set("ESPACO confirmado pelo ESP32.")
++            self.busy = False
++        elif tipo == "catalogo_detalhes":
++            self.detalhe = evento["detalhe"]
++            d = self.detalhe
++            self.metadados.set(f"ID: {d['ensaio_id']} | Condição: {d['condicao']} | "
++                                f"Slots: {d['amostras_disponiveis']} | Rodapé: "
++                                f"{'sim' if d['fechamento_confirmado'] else 'não'} | "
++                                f"Data: {d.get('data') or '?'} | Coeficiente gravado: {d.get('coeficiente', '?')} contagens/kgf | "
++                                f"Observações: {d.get('observacoes', '')} | Motivo: {d.get('motivo', '')}")
++            if not self.busy:
++                return
++            # Para recuperação, manter ocupado até finalizar os blocos.
++            if d["ensaio_id"] == self._selecionado():
++                self.estado.set("Metadados recebidos; preparando leitura, se solicitada...")
++        elif tipo == "catalogo_detalhes_fim":
++            self.detalhes_finalizados()
++        elif tipo == "recuperacao_progresso":
++            self.estado.set(f"Recuperação: {evento['recebidas']}/{evento['total']} slots; "
++                            f"{evento['invalidas']} inválido(s) reportado(s).")
++        elif tipo == "recuperacao_concluida":
++            self.recuperacao = evento["recuperacao"]
++            self._mostrar_registros()
++            self.estado.set(f"Recuperação completa: {len(self.recuperacao.registros)} slots; "
++                            f"CRC inválido: {self.recuperacao.invalidos}. "
++                            "Dados originais preservados no ESP32.")
++            self.busy = False
++        elif tipo == "catalogo_falha":
++            self.busy = False
++            self.recuperacao = None
++            self.estado.set(f"FALHA / parcial descartado: {evento['motivo']}")
++            self.app.registrar_erro("USB04 / LittleFS", evento["motivo"], nivel="AVISO")
++        self._atualizar_botoes()
++
++    def detalhes_finalizados(self):
++        self.busy = False
++        self.estado.set("Detalhes consultados; nenhum dado foi modificado.")
++        self._atualizar_botoes()
++
++    def _mostrar_registros(self):
++        self._limpar_amostras()
++        if not self.recuperacao:
++            return
++        # Protege a responsividade da GUI em arquivos grandes; exportações incluem TODOS os slots.
++        registros = self.recuperacao.registros
++        mostrar = registros if len(registros) <= 600 else registros[:300] + registros[-300:]
++        for r in mostrar:
++            self.amostras.insert("", "end", values=(r["indice"], "OK" if r["valida"] else "ERRO",
++                                      r.get("tempo_ms", ""), r.get("empuxo_kgf", ""), r.get("codigo", "")))
++        if len(registros) > 600:
++            self.estado.set("Prévia limitada a 600 linhas; CSV/JSON contêm todos os slots.")
++
++    def salvar(self, formato):
++        if self.recuperacao is None or not self.recuperacao.concluida or self.busy:
++            return
++        destino = filedialog.asksaveasfilename(parent=self.app, defaultextension="." + formato,
++            initialfile=f"ensaio_{self.recuperacao.id}.{formato}",
++            filetypes=[(formato.upper(), "*." + formato)])
++        if not destino:
++            return
++        try:
++            if formato == "csv":
++                exportar_csv(self.recuperacao, destino)
++            else:
++                exportar_json(self.recuperacao, destino)
++            self.estado.set(f"{formato.upper()} salvo no computador; LittleFS não modificado.")
++        except (OSError, ValueError) as erro:
++            messagebox.showerror("Falha ao salvar", str(erro), parent=self.app)
++            self.app.registrar_erro("Exportação USB04", str(erro))
+--- /dev/null
++++ usb04_v01/test_usb04.py
+@@ -0,0 +1,273 @@
++"""USB04: testes de catálogo, blocos CRC, worker e persistência não destrutiva (mock)."""
++import csv
++import json
++import math
++import tempfile
++import time
++import unittest
++from pathlib import Path
++from queue import Empty
++from unittest.mock import patch
++
++from catalogo_usb import CatalogoPaginado, ErroCatalogo, Recuperacao, exportar_csv, exportar_json
++from comunicacao_usb import ComunicacaoUSB
++from test_usb03 import PortaEnsaio
++
++
++def detalhe(ident, n=5, condicao="concluido", suportado=True):
++    return dict(ensaio_id=ident, formato=3 if suportado else 2, condicao=condicao,
++                em_uso=False, bytes=392+n*64+56, nome="Exemplo", amostras_disponiveis=n,
++                leitura_suportada=suportado, fechamento_confirmado=condicao == "concluido",
++                integridade_amostras="verificada_por_bloco", duracao_ms=n*100 if condicao == "concluido" else None,
++                duracao_observada_ms=(n-1)*100 if n else None,
++                amostras_confirmadas_no_fim=n if condicao == "concluido" else None,
++                coeficiente=1, data="2026-11-17", observacoes="teste provisório", motivo="")
++
++
++def bloco(ident, inicio, total, *, corruptos=(), limite=4):
++    lista=[]
++    for i in range(inicio, min(inicio+limite,total+1)):
++        lista.append(dict(indice=i, valida=False, codigo="FLASH_AMOSTRA_INVALIDA", origem="Flash",
++                          descricao="CRC inválido") if i in corruptos else
++                     dict(indice=i, valida=True, tempo_ms=(i-1)*100, empuxo_kgf=float(i)))
++    return dict(comando="LER_AMOSTRAS", ok=True, fase="concluido", ensaio_id=ident,
++                bloco_id=f"{ident}:{inicio}:{limite}", inicio=inicio, limite=limite,
++                condicao="concluido", total_disponivel=total, amostras=lista,
++                quantidade=len(lista), proximo=inicio+len(lista), fim=inicio+len(lista)>total,
++                erros=sum(not a["valida"] for a in lista))
++
++
++class PortaCatalogo(PortaEnsaio):
++    def __init__(self, n=9, corruptos=(), **kw):
++        super().__init__(**kw)
++        self.ids=[f"ENS-{i:02d}" for i in range(1, n+1)]
++        self.registros={k: detalhe(k, 5 if i%2==0 else 4) for i,k in enumerate(self.ids)}
++        self.corruptos=set(corruptos)
++        self.revisao=15
++        self.omitir_catalogo=False
++        self.legado=False
++        self.rejeitar_bloco=False
++        self.revisao_mudar=False
++        self.bloqueio=False
++        self.falha_listagem=False
++        self.sem_bloco=False
++        self.enviados=[]
++
++    def write(self, dados):
++        pedido=json.loads(dados)
++        cmd=pedido["comando"]
++        if cmd not in {"ESPACO","LISTAR_ENSAIOS","CONSULTAR_ENSAIO","LER_AMOSTRAS"}:
++            return super().write(dados)
++        self.tx.append(pedido)
++        self.maior_id=max(self.maior_id,pedido['id'])
++        if pedido.get("sessao") != self.session:
++            self._emitir(self._mensagem("erro", pedido, ok=False, codigo="SESSAO_INVALIDA", descricao="Sessão inválida"))
++            return len(dados)
++        if cmd == "ESPACO":
++            self._emitir(self._mensagem("resposta",pedido,ok=True,fase="concluido",backend="LittleFS_interno",
++                         total_bytes=2097152,usado_bytes=15000,livre_bytes=2082152,reserva_bytes=8192,catalogo_revisao=self.revisao))
++        elif cmd == "LISTAR_ENSAIOS":
++            if self.omitir_catalogo:
++                return len(dados)
++            if self.revisao_mudar and pedido.get("revisao"):
++                self.revisao_mudar=False
++                self.revisao+=1
++            if pedido.get('revisao') and pedido['revisao'] != self.revisao:
++                self._emitir(self._mensagem("erro",pedido,codigo="CATALOGO_ALTERADO",descricao="Alterado"))
++                return len(dados)
++            self._emitir(self._mensagem("resposta",pedido,ok=True,fase="aceito"))
++            if self.falha_listagem:
++                self._emitir(dict(protocolo=2,tipo="evento",sessao=self.session,id=pedido['id'],fase="falhou",codigo="FLASH_LISTAGEM",descricao="Falha"))
++                return len(dados)
++            apos=pedido.get('apos','')
++            pagina=[k for k in self.ids if k > apos][:4]
++            self._emitir(dict(protocolo=2,tipo="evento",sessao=self.session,id=pedido['id'],fase="concluido",
++                              codigo="LISTA_ENSAIOS", catalogo_revisao=self.revisao,apos=apos,proximo=pagina[-1] if pagina else apos,
++                              mais=len([k for k in self.ids if k>apos])>len(pagina),
++                              ensaios=[{k:v for k,v in self.registros[i].items() if k in
++                                          ('ensaio_id','formato','condicao','em_uso','bytes','nome','amostras_disponiveis')} for i in pagina]))
++        elif cmd == "CONSULTAR_ENSAIO":
++            ident=pedido["ensaio_id"]
++            if ident not in self.registros:
++                self._emitir(self._mensagem("erro",pedido,codigo="ENSAIO_INDISPONIVEL",descricao="Não encontrado"))
++            else:
++                self._emitir(self._mensagem("resposta",pedido,ok=True,fase="concluido",ensaio=self.registros[ident]))
++        elif cmd == "LER_AMOSTRAS":
++            if self.sem_bloco:
++                return len(dados)
++            if self.rejeitar_bloco:
++                self._emitir(self._mensagem("erro",pedido,codigo="ENSAIO_PROTEGIDO",descricao="Em uso"))
++            else:
++                ident=pedido['ensaio_id']
++                d=self.registros[ident]
++                b=bloco(ident, pedido['inicio'],d['amostras_disponiveis'],corruptos=self.corruptos)
++                b.pop('limite',None)
++                self._emitir(self._mensagem("resposta",pedido,**{k:v for k,v in b.items() if k!='comando'}))
++        return len(dados)
++
++
++class TestesValidacaoUSB04(unittest.TestCase):
++    def test_blocos_varios_tamanhos_sem_lacunas(self):
++        for n in (0,1,4,5,8,9,297):
++            with self.subTest(n=n):
++                r=Recuperacao(detalhe('E-1',n))
++                while not r.concluida:
++                    r.incorporar(bloco('E-1',r.proximo,n))
++                self.assertEqual([i['indice'] for i in r.registros],list(range(1,n+1)))
++                self.assertEqual(r.dados()['slots_recuperados'],n)
++
++    def test_crc_falho_e_exportacao_preservam_slot(self):
++        r=Recuperacao(detalhe('E-1',5))
++        r.incorporar(bloco('E-1',1,5,corruptos=(2,5)))
++        r.incorporar(bloco('E-1',5,5,corruptos=(2,5)))
++        self.assertEqual(r.invalidos,2)
++        self.assertNotIn('empuxo_kgf',r.registros[1])
++        with tempfile.TemporaryDirectory() as tmp:
++            j=Path(tmp)/'hist.json';c=Path(tmp)/'hist.csv'
++            exportar_json(r,j);exportar_csv(r,c)
++            d=json.loads(j.read_text(encoding='utf8'))
++            self.assertEqual(d['slots_invalidos'],2)
++            self.assertIsNone(d['amostras'][1].get('tempo_ms'))
++            with c.open(encoding='utf-8-sig',newline='') as f:
++                linhas=list(csv.DictReader(f,delimiter=';'))
++            self.assertEqual(len(linhas),5)
++            self.assertEqual(linhas[1]['empuxo_kgf'],'')
++
++    def test_rejeitar_blocos_inconsistentes(self):
++        exemplos=[lambda b: b.update(bloco_id='errado'),
++                  lambda b: b['amostras'][0].update(indice=2),
++                  lambda b: b.update(proximo=6),
++                  lambda b: b.update(erros=1),
++                  lambda b: b.update(total_disponivel=40),
++                  lambda b: b.update(quantidade=3),
++                  lambda b: b.update(fim=True),
++                  lambda b: b['amostras'][1].update(empuxo_kgf=math.nan),
++                  lambda b: b['amostras'].append(b['amostras'][-1])]
++        for mudar in exemplos:
++            with self.subTest(alteracao=mudar):
++                r=Recuperacao(detalhe('E-1',5))
++                b=bloco('E-1',1,5);mudar(b)
++                with self.assertRaises(ErroCatalogo):r.incorporar(b)
++                self.assertEqual(r.registros,[])
++
++    def test_incompleto_recupera_sem_inventar_fechamento(self):
++        d=detalhe('E-1',2,condicao='incompleto')
++        r=Recuperacao(d)
++        b=bloco('E-1',1,2);b['condicao']='incompleto'
++        r.incorporar(b)
++        self.assertFalse(r.dados()['metadados']['fechamento_confirmado'])
++
++    def test_legado_nao_suportado_e_arquivo_ativo_nao_abrir(self):
++        for cond in ('legado','nao_suportado','em_andamento','indisponivel'):
++            with self.assertRaises(ErroCatalogo):Recuperacao(detalhe('E-1',10,condicao=cond,suportado=False))
++
++    def test_paginas_revisao_ordenacao_duplicatas(self):
++        c=CatalogoPaginado()
++        def ev(apos,ids,rev=5,mais=True):
++            return dict(codigo='LISTA_ENSAIOS',fase='concluido',apos=apos,proximo=ids[-1] if ids else apos,
++                        catalogo_revisao=rev,mais=mais,ensaios=[{k:v for k,v in detalhe(i,1).items() if k in
++                          ('ensaio_id','formato','condicao','em_uso','bytes','nome','amostras_disponiveis')} for i in ids])
++        self.assertTrue(c.incorporar(ev('', ['E-1','E-2'])))
++        with self.assertRaises(ErroCatalogo):c.incorporar(ev('E-2',['E-3'],rev=6))
++        with self.assertRaises(ErroCatalogo):c.incorporar(ev('E-2',['E-2']))
++        self.assertFalse(c.incorporar(ev('E-2',['E-3'],mais=False)))
++        self.assertEqual(len(c.itens),3)
++
++
++class TestesWorkerUSB04(unittest.TestCase):
++    def esperar(self,svc,tipo,timeout=3):
++        fim=time.monotonic()+timeout
++        while time.monotonic()<fim:
++            try:e=svc.eventos.get(timeout=.05)
++            except Empty:continue
++            if e['tipo']==tipo:return e
++        self.fail(f'Não chegou {tipo}')
++
++    def criar(self,porta):
++        svc=ComunicacaoUSB(serial_factory=lambda **kw:porta)
++        self.addCleanup(lambda: (svc.encerrar(),svc.aguardar_termino()))
++        svc.conectar('COM55');self.esperar(svc,'status')
++        return svc
++
++    def test_catalogo_paginas_espaco_id_crescente_sem_exclusao(self):
++        p=PortaCatalogo(9);svc=self.criar(p)
++        svc.listar_ensaios()
++        result=self.esperar(svc,'catalogo_lista')
++        self.assertEqual(len(result['itens']),9)
++        self.assertEqual([x['ensaio_id'] for x in result['itens']],p.ids)
++        consultas=[x for x in p.tx if x['comando']=='LISTAR_ENSAIOS']
++        self.assertEqual(len(consultas),3)
++        self.assertEqual(consultas[1]['apos'],p.ids[3])
++        self.assertEqual(consultas[1]['revisao'],15)
++        svc.consultar_espaco()
++        self.assertEqual(self.esperar(svc,'catalogo_espaco')['espaco']['total_bytes'],2097152)
++        pedidos=[x for x in p.tx if x['comando'] != 'IDENTIFICAR']
++        self.assertEqual([v['id'] for v in pedidos], sorted({v['id'] for v in pedidos}))
++        self.assertFalse(any(x['comando'].startswith('EXCLUIR') for x in p.tx))
++
++    def test_worker_recupera_blocos_e_preserva_crc_reportado(self):
++        p=PortaCatalogo(1,corruptos=(3,));svc=self.criar(p)
++        svc.recuperar_ensaio('ENS-01')
++        e=self.esperar(svc,'recuperacao_concluida')
++        r=e['recuperacao']
++        self.assertTrue(r.concluida)
++        self.assertEqual(len(r.registros),5)
++        self.assertEqual(r.invalidos,1)
++        leitura=[x for x in p.tx if x['comando']=='LER_AMOSTRAS']
++        self.assertEqual([x['inicio'] for x in leitura],[1,5])
++        self.assertEqual([x['limite'] for x in leitura],[4,4])
++
++    def test_revisao_alterada_reinicia_paginas_uma_vez(self):
++        p=PortaCatalogo(6);p.revisao_mudar=True;svc=self.criar(p)
++        svc.listar_ensaios()
++        result=self.esperar(svc,'catalogo_lista')
++        self.assertEqual(len(result['itens']),6)
++        self.assertEqual(result['revisao'],16)
++        self.assertGreaterEqual(len([x for x in p.tx if x['comando']=='LISTAR_ENSAIOS']),4)
++
++    def test_erro_catalogo_e_legado_preservado(self):
++        p=PortaCatalogo(1);p.registros['ENS-01']=detalhe('ENS-01',4,condicao='legado',suportado=False)
++        svc=self.criar(p);svc.recuperar_ensaio('ENS-01')
++        erro=self.esperar(svc,'catalogo_falha')
++        self.assertIn('leitura',erro['motivo'])
++        self.assertFalse(any(x['comando']=='LER_AMOSTRAS' for x in p.tx))
++
++    def test_falha_listagem_nao_publica_catalogo_parcial(self):
++        p=PortaCatalogo(5);p.falha_listagem=True
++        svc=self.criar(p);svc.listar_ensaios()
++        self.esperar(svc,'catalogo_falha')
++        self.assertFalse(any(x['tipo']=='catalogo_lista' for x in self.eventos_restantes(svc)))
++
++    def eventos_restantes(self, svc):
++        arr=[]
++        while not svc.eventos.empty():arr.append(svc.eventos.get_nowait())
++        return arr
++
++    def test_timeout_retransmite_mesmo_id_e_cancela_recuperacao(self):
++        p=PortaCatalogo(1);p.sem_bloco=True
++        with patch('comunicacao_usb.TIMEOUT_CATALOGO',.12):
++            svc=self.criar(p);svc.recuperar_ensaio('ENS-01')
++            e=self.esperar(svc,'catalogo_falha',timeout=3)
++            self.assertIn('Timeout',e['motivo'])
++            b=[x for x in p.tx if x['comando']=='LER_AMOSTRAS']
++            self.assertEqual(len(b),2)
++            self.assertEqual(b[0],b[1])
++
++    def test_perda_usb_interrompe_recuperacao_sem_excluir(self):
++        p=PortaCatalogo(1);p.sem_bloco=True
++        svc=self.criar(p);svc.recuperar_ensaio('ENS-01')
++        self.esperar(svc,'catalogo_detalhes')
++        svc.desconectar()
++        e=self.esperar(svc,'catalogo_falha')
++        self.assertIn('interrompida',e['motivo'].lower())
++        self.assertFalse(any(x['comando'].startswith('EXCLUIR') for x in p.tx))
++
++    def test_esp_busy_durante_aquisicao_recusa_catalogo(self):
++        p=PortaCatalogo(1);p.ensaio_ativo=True;p.iniciado=True
++        svc=self.criar(p);svc.listar_ensaios()
++        e=self.esperar(svc,'catalogo_falha')
++        self.assertIn('ocioso',e['motivo'].lower())
++        self.assertFalse(any(x['comando']=='LISTAR_ENSAIOS' for x in p.tx))
++
++
++if __name__=='__main__':unittest.main()
+--- /dev/null
++++ usb04_v01/test_gui_usb04.py
+@@ -0,0 +1,93 @@
++"""USB04: ciclo da GUI com porta simulada; nenhum motor/ignição conectado."""
++import tempfile
++import time
++import unittest
++from pathlib import Path
++from unittest.mock import patch
++
++import main
++from comunicacao_usb import ComunicacaoUSB
++from test_usb04 import PortaCatalogo
++
++
++class TestesGuiUSB04(unittest.TestCase):
++    def setUp(self):
++        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)
++        self.p=PortaCatalogo(9)
++        self.worker=ComunicacaoUSB(serial_factory=lambda **kw:self.p)
++        self.addCleanup(lambda:(self.worker.encerrar(),self.worker.aguardar_termino()))
++        for nome, substituto in (("ComunicacaoUSB",lambda:self.worker),
++                                 ("listar_portas",lambda:[('COM55','Simulada')])):
++            q=patch.object(main,nome,substituto);q.start();self.addCleanup(q.stop)
++        self.app=main.BancadaApp(caminho_perfis=Path(t.name)/'perfis.json', caminho_log=Path(t.name)/'erros.jsonl')
++        self.addCleanup(lambda:self.app._encerrar() if self.app.winfo_exists() else None)
++        self.r=self.app.aba_memoria_real
++
++    def aguardar(self, pred,timeout=4):
++        fim=time.monotonic()+timeout
++        while time.monotonic()<fim:
++            self.app.update()
++            if pred():return
++            time.sleep(.01)
++        self.fail(f'GUI sem evento: {self.r.estado.get()}')
++
++    def conectar(self):
++        self.app._conectar_usb()
++        self.aguardar(lambda:self.app.usb_pronto)
++
++    def test_catalogo_real_detalhes_recuperacao_tema_exportacao(self):
++        self.conectar()
++        self.assertIn('disabled',self.app.botao_motor.state())
++        self.app.abrir_memoria()
++        self.assertEqual(self.app.abas.select(),str(self.app.memoria_container))
++        self.assertEqual(self.app.subabas_memoria.select(),str(self.r))
++        self.r.listar()
++        self.aguardar(lambda:len(self.r.itens)==9 and not self.r.busy)
++        self.r.tabela.selection_set('ENS-01')
++        self.app.update()
++        self.r.consultar_detalhes()
++        self.aguardar(lambda:self.r.detalhe is not None and not self.r.busy)
++        self.assertEqual(self.r.detalhe['ensaio_id'],'ENS-01')
++        self.r.recuperar()
++        self.aguardar(lambda:self.r.recuperacao is not None and not self.r.busy)
++        self.assertEqual(len(self.r.recuperacao.registros),5)
++        self.assertEqual(len(self.r.amostras.get_children()),5)
++        self.assertNotIn('disabled',self.r.botao_csv.state())
++        self.app.tema.set('claro');self.app.aplicar_tema()
++        self.r.consultar_espaco()
++        self.aguardar(lambda:'2097152' in self.r.espaco.get() and not self.r.busy)
++        comandos=[x['comando'] for x in self.p.tx]
++        self.assertIn('LISTAR_ENSAIOS',comandos)
++        self.assertIn('LER_AMOSTRAS',comandos)
++        self.assertNotIn('EXCLUIR_ENSAIOS',comandos)
++        self.assertNotIn('EXCLUIR_TODOS',comandos)
++
++    def test_bloqueio_sem_conexao_e_apos_reconectar(self):
++        self.r.listar()
++        self.app.update()
++        self.assertFalse(self.r.itens)
++        self.conectar()
++        self.r.listar()
++        self.aguardar(lambda:len(self.r.itens)==9 and not self.r.busy)
++        self.app._desconectar_usb()
++        self.aguardar(lambda:not self.app.usb_pronto)
++        self.assertFalse(self.r.itens)
++        self.assertIn('disabled',self.r.botao_listar.state())
++        self.p.fechada=False
++        self.p.session='0A0B0C0D0E0F0001'
++        self.app._conectar_usb()
++        self.aguardar(lambda:self.app.usb_pronto)
++        self.r.listar()
++        self.aguardar(lambda:len(self.r.itens)==9 and not self.r.busy)
++        self.assertIn('0A0B0C0D0E0F0001',self.app.usb_informacoes.get())
++
++    def test_gui_sem_operacao_motor_e_mantem_demonstracao(self):
++        self.conectar()
++        self.app._solicitar_inicio_motor()
++        self.assertIn('indisponível',self.app.feedback.get())
++        self.assertFalse(any(p['comando'].startswith('IGN') for p in self.p.tx))
++        self.assertTrue(self.app.aba_memoria.banco.listar())
++        self.assertIn('disabled', self.r.botao_recuperar.state())
++
++
++if __name__=='__main__':unittest.main()

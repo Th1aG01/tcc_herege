@@ -1,0 +1,8 @@
+Interface Bancada de Empuxo — Etapa 06 / USB 05 v0.1.2
+Data: 17/11/2026
+Base: USB 05 v0.1.1 (correção do Excel); firmware ESP32 V0.17.1 R1 congelado.
+Alteração localizada: layout responsivo da Memória real LittleFS — catálogo, amostras e detalhes em páginas próprias, busca local e rolagem horizontal/vertical.
+Sem alteração de firmware, USB JSON v2, arquivos LittleFS, coleta, tara, calibração, CSV/JSON/XLSX ou ignição.
+Verificação: 85/85 testes de software aprovados no Linux, com porta USB simulada e Tkinter via Xvfb. Abertura e navegação da v0.1.2 no Windows pelo operador ainda pendentes.
+Metrologia: não calibrada, nunca interpretar as leituras como força física confiável.
+Manifesto atual: SHA256_ARQUIVOS_USB05_2.txt (manifestos anteriores somente históricos).

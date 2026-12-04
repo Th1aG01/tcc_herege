@@ -1,0 +1,9 @@
+Projeto TCC BRAVO / UNIVAP — Interface de bancada
+Versão ativa: Etapa 06 + USB 03 v0.1.1 (trava operacional reforçada)
+Base preservada: Interface_Bancada_Etapa06_USB03_v01.zip (USB 03 v0.1)
+Firmware de referência: ESP32 V0.17.1 R1 — INALTERADO — LittleFS interno — USB JSON v2
+Alteração localizada: botão Iniciar bloqueado se calibração/tara não forem confirmadas no STATUS.
+Estado: IMPLEMENTADO e VALIDADO EM SOFTWARE; validação física da trava v0.1.1 PENDENTE.
+Atenção: validação operacional não equivale à calibração metrológica (coeficiente provisório não calibrado).
+Não foram integrados ignição, exportação, catálogo/recuperação, LoRa receptor ou Flash externa.
+Consulte USB03_1_TRAVA_INICIO.md e USB03_VALIDACAO.md.

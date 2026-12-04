@@ -1,0 +1,13 @@
+CAL 01B EXP2 | COMPILAÇÃO NATIVA | 2026-11-17
+Biblioteca REAL ArduinoJson 7.4.3, fornecida pelo operador, mantida fora do pacote de firmware.
+Compilador: g++ (Debian 14.2.0-19) 14.2.0
+Comando executado:
+ g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+   -fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie \
+   -Ivalidacao_nativa/mocks -I../deps/ArduinoJson/src \
+   validacao_nativa/test_firmware.cpp -o validacao_nativa/test_firmware
+
+Código de saída: 0
+stderr/stdout do compilador: vazio (sem erros ou warnings sob -Werror)
+Runner: python -u validacao_nativa/run_tests.py => 174/174, exit 0
+Não corresponde a compilação cruzada ESP32, que não pôde ser repetida neste ambiente.

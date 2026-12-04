@@ -1,0 +1,68 @@
+Software: Python 3.13.5 (Linux/Xvfb para interface gráfica)
+
+$ python -m unittest -v test_usb01.py test_usb02.py test_usb03.py
+exit=0
+test_amostra_ao_vivo_sem_sessao_nao_reidentifica (test_usb01.ServicoTest.test_amostra_ao_vivo_sem_sessao_nao_reidentifica) ... ok
+test_erro_sessao_invalida_rediscovery (test_usb01.ServicoTest.test_erro_sessao_invalida_rediscovery) ... ok
+test_framing_json_e_validacao (test_usb01.ServicoTest.test_framing_json_e_validacao) ... ok
+test_identificar_e_status_id_crescente_e_fragmentado (test_usb01.ServicoTest.test_identificar_e_status_id_crescente_e_fragmentado) ... ok
+test_linha_malformada_entre_respostas_preserva_conexao (test_usb01.ServicoTest.test_linha_malformada_entre_respostas_preserva_conexao) ... ok
+test_nao_abriu_porta_restabelece_estado (test_usb01.ServicoTest.test_nao_abriu_porta_restabelece_estado) ... ok
+test_reboot_sessao_nova_identifica_antes_de_status (test_usb01.ServicoTest.test_reboot_sessao_nova_identifica_antes_de_status) ... ok
+test_reconectar_mesma_sessao_consulta_maior_id (test_usb01.ServicoTest.test_reconectar_mesma_sessao_consulta_maior_id) ... ok
+test_reconhecimento_de_desconexao_fisica (test_usb01.ServicoTest.test_reconhecimento_de_desconexao_fisica) ... ok
+test_timeout_identificacao (test_usb01.ServicoTest.test_timeout_identificacao) ... ok
+test_timeout_status_reenvio_mesmo_envelope (test_usb01.ServicoTest.test_timeout_status_reenvio_mesmo_envelope) ... ok
+test_arquivo_local_chave_aninhada_duplicada_preservado (test_usb02.TestePerfisEstritos.test_arquivo_local_chave_aninhada_duplicada_preservado) ... ok
+test_arquivo_local_chave_duplicada_fica_inalterado (test_usb02.TestePerfisEstritos.test_arquivo_local_chave_duplicada_fica_inalterado) ... ok
+test_arquivo_local_valido_pode_salvar_sem_alterar_outros_campos (test_usb02.TestePerfisEstritos.test_arquivo_local_valido_pode_salvar_sem_alterar_outros_campos) ... ok
+test_importacao_duplicate_rejeitada_sem_gravacao (test_usb02.TestePerfisEstritos.test_importacao_duplicate_rejeitada_sem_gravacao) ... ok
+test_bloqueios_operacionais (test_usb02.TestesUSB02.test_bloqueios_operacionais) ... ok
+test_configurar_invalida_tara_e_consulta_status (test_usb02.TestesUSB02.test_configurar_invalida_tara_e_consulta_status) ... ok
+test_consultar_calibracao_reconcilia (test_usb02.TestesUSB02.test_consultar_calibracao_reconcilia) ... ok
+test_desconectar_durante_tara_e_reconexao (test_usb02.TestesUSB02.test_desconectar_durante_tara_e_reconexao) ... ok
+test_invalidos_nao_enviados (test_usb02.TestesUSB02.test_invalidos_nao_enviados) ... ok
+test_rejeicao_do_firmware (test_usb02.TestesUSB02.test_rejeicao_do_firmware) ... ok
+test_sessao_invalida_reidentifica_sem_reenviar_config (test_usb02.TestesUSB02.test_sessao_invalida_reidentifica_sem_reenviar_config) ... ok
+test_tara_aceita_nao_conclui_sem_evento_terminal (test_usb02.TestesUSB02.test_tara_aceita_nao_conclui_sem_evento_terminal) ... ok
+test_tara_erro_hx711_antes_do_evento_terminal (test_usb02.TestesUSB02.test_tara_erro_hx711_antes_do_evento_terminal) ... ok
+test_tara_falha_terminal (test_usb02.TestesUSB02.test_tara_falha_terminal) ... ok
+test_timeout_config_preserva_mesmo_id_e_reconcilia (test_usb02.TestesUSB02.test_timeout_config_preserva_mesmo_id_e_reconcilia) ... ok
+test_timeout_tara_aceita_nao_simula_sucesso (test_usb02.TestesUSB02.test_timeout_tara_aceita_nao_simula_sucesso) ... ok
+test_aceito_nao_inicia_ate_evento (test_usb03.TestesUSB03.test_aceito_nao_inicia_ate_evento) ... ok
+test_amostras_e_finalizacao_ordem_e_ids (test_usb03.TestesUSB03.test_amostras_e_finalizacao_ordem_e_ids) ... ok
+test_deduplicacao_integridade_e_tempo (test_usb03.TestesUSB03.test_deduplicacao_integridade_e_tempo) ... ok
+test_desconexao_preserva_incerto (test_usb03.TestesUSB03.test_desconexao_preserva_incerto) ... ok
+test_dois_ensaios_distintos_com_ids_crescentes (test_usb03.TestesUSB03.test_dois_ensaios_distintos_com_ids_crescentes) ... ok
+test_falha_antes_da_primeira_amostra_nao_confirma_inicio (test_usb03.TestesUSB03.test_falha_antes_da_primeira_amostra_nao_confirma_inicio) ... ok
+test_fechamento_estrito (test_usb03.TestesUSB03.test_fechamento_estrito) ... ok
+test_finalizacao_falha_nao_aprova (test_usb03.TestesUSB03.test_finalizacao_falha_nao_aprova) ... ok
+test_metadados_limites_utf8_data_e_envelope (test_usb03.TestesUSB03.test_metadados_limites_utf8_data_e_envelope) ... ok
+test_rejeicao_inicio_e_status_posterior (test_usb03.TestesUSB03.test_rejeicao_inicio_e_status_posterior) ... ok
+test_status_reconcilia_ensaio_em_andamento_apos_reconexao (test_usb03.TestesUSB03.test_status_reconcilia_ensaio_em_andamento_apos_reconexao) ... ok
+test_status_recupera_encerramento_sem_evento_terminal (test_usb03.TestesUSB03.test_status_recupera_encerramento_sem_evento_terminal) ... ok
+test_timeout_inicio_sem_afirmar_parada (test_usb03.TestesUSB03.test_timeout_inicio_sem_afirmar_parada) ... ok
+
+----------------------------------------------------------------------
+Ran 40 tests in 3.331s
+
+OK
+
+
+$ xvfb-run -a python -m unittest -v test_gui_usb02.py test_gui_usb03.py
+exit=0
+test_botoes_bloqueados_durante_estado_real_de_ensaio (test_gui_usb02.TesteGuiUSB02.test_botoes_bloqueados_durante_estado_real_de_ensaio) ... ok
+test_fluxo_configurar_tarar_consultar_sem_adquirir (test_gui_usb02.TesteGuiUSB02.test_fluxo_configurar_tarar_consultar_sem_adquirir) ... ok
+test_perda_da_com_durante_tara_recolhe_estado (test_gui_usb02.TesteGuiUSB02.test_perda_da_com_durante_tara_recolhe_estado) ... ok
+test_aceito_nao_habilita_parar_ate_confirmacao (test_gui_usb03.TestesGuiUSB03.test_aceito_nao_habilita_parar_ate_confirmacao) ... ok
+test_desconexao_nao_encerra_ensaio_e_reconcilia (test_gui_usb03.TestesGuiUSB03.test_desconexao_nao_encerra_ensaio_e_reconcilia) ... ok
+test_fluxo_integral_controles_tempo_grafico_e_fechamento (test_gui_usb03.TestesGuiUSB03.test_fluxo_integral_controles_tempo_grafico_e_fechamento) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 2.536s
+
+OK
+
+
+$ python -m compileall -q .
+exit=0

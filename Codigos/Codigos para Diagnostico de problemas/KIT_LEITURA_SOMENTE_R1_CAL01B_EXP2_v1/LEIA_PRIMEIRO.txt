@@ -1,0 +1,46 @@
+TCC BRAVO/UNIVAP - CAL 01B EXP2 / KIT DE LEITURA R1 (rev. 1.0, 17/11/2026)
+
+ESCOPO AUTORIZADO: IDENTIFICAR PARTICOES E REALIZAR BACKUP. NENHUM UPLOAD OU ROLLBACK.
+
+PREREQUISITOS
+- Motor e ignicao FISICAMENTE DESCONECTADOS. ESP32 ocioso, nenhuma aquisicao em curso.
+- Porta USB conhecida (COM3 era a registrada, confirmar em seu PC).
+- Windows PowerShell, Python 3, esptool 5.3.1 instalado pelo core ESP32 3.3.12.
+- Nenhuma janela de Monitor Serial ou interface Python ocupando a COM.
+- Extrair ZIP em pasta FORA do repositorio Git, sem copiar a pasta de backups para a nuvem.
+- Se aparecer QUALQUER erro, divergir a flash detectada, tabela ou hashes: PARAR.
+
+ARQUIVOS
+01_IDENTIFICAR_E_LER_TABELA.ps1  -> consulta flash-id; le apenas 0x8000..0x8FFF; compara com default.csv
+02_BACKUP_INTEGRAL_E_LITTLEFS.ps1 -> le chip inteiro e LittleFS isolado (apenas apos 01 aprovada)
+validar_backup_offline.py        -> inspecao local de arquivos, sem hardware e sem escrita
+ default.csv                    -> tabela de particoes da EXP2 conforme fonte fornecida
+EVIDENCIAS_PRIVADAS_R1/         -> criado localmente na execucao; NAO COMPARTILHAR .bin
+
+EXECUCAO
+1. Abra o PowerShell na pasta onde extraiu este kit (Explorer: Shift + clique direito > abrir PowerShell aqui).
+2. Etapa 1:
+   .\01_IDENTIFICAR_E_LER_TABELA.ps1 -Porta COM3
+3. Confirme a desconexao fisica da ignicao. Se houver bloqueio pela politica de scripts do Windows,
+   NAO altere politica global. Peca orientacao para rodar apenas os comandos de leitura manualmente.
+4. Envie SOMENTE as linhas PARTICAO, MD5, RESULTADO_LAYOUT, mensagens de erro e tamanho da Flash.
+   O log de flash-id pode expor identificadores do chip: omita-os.
+5. Apenas se a tabela coincidir, e houver confirmacao de que a etapa 1 terminou bem, execute:
+   .\02_BACKUP_INTEGRAL_E_LITTLEFS.ps1 -Porta COM3
+6. Nao envie os .bin brutos para o Chat, Git, e-mail ou nuvem. Guarde uma copia redundante offline.
+
+INVENTARIO LOGICO DOS ENSAIOS (USB Serial 115200; etapa independente; somente comandos de consulta)
+- IDENTIFICAR com id=0 sem sessao; depois STATUS e ESPACO com sessao e IDs novos.
+- LISTAR_ENSAIOS em paginas; consultar metadados com CONSULTAR_ENSAIO e amostras com
+  LER_AMOSTRAS, em blocos. Guardar localmente nomes e conteudo integral se privados.
+- Registrar identificadores de ensaios, condicao, contagens, fechamento e erros de CRC;
+  preservar tambem arquivos incompletos. Nao iniciar ensaios, nao calibrar, nao tarar.
+- Ao compartilhar evidencias, omitir nomes, observacoes e valores de amostras privados.
+
+LIMITACOES
+- Nao ha leitura real executada pelo autor deste kit, apenas testes offline em dados sinteticos.
+- Correspondencia de dumps nao demonstra validacao de arquivos ou recuperacao fisica.
+- O esptool pode reiniciar o ESP32 para entrar/sair do bootloader; se a aplicacao estiver
+  gravando, o resultado nao pode ser considerado um snapshot consistente.
+- Os scripts nao usam comandos de escrita/apagamento na Flash. O processo gera apenas
+  arquivos locais no PC. Interrompa se ocorrer situacao nao prevista.

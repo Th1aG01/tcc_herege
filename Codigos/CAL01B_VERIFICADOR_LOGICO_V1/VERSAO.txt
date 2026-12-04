@@ -1,0 +1,3 @@
+CAL01B-LEITURA-LOGICA-V1.0 | Firmware alvo R1 0.17.1 | Somente consulta USB
+Status: IMPLEMENTADO / 4 TESTES SIMULADOS APROVADOS / NAO VALIDADO EM ESP32 REAL.
+Operacao fisica depende de usuario, seguranca e autorizacao da Coordenacao (somente leitura).

@@ -1,0 +1,7 @@
+Interface Bancada de Empuxo — Etapa 06 / USB 05 v0.1.1
+Data: 17/11/2026
+Base: USB 05 v0.1 (Checkpoint 11 como linha de base USB 04).
+Firmware ESP32 V0.17.1 R1: INALTERADO.
+Correção localizada: resumo do XLSX, configuração do gráfico XY e cache numérico, identificação visual da versão.
+Validação: 81/81 testes em software; comparação de dados CSV/XLSX físico 297/297 sem divergências; abertura visual do Excel corrigido em Microsoft Excel Windows ainda pendente.
+Calibração metrológica não validada; ignição fisicamente desabilitada.

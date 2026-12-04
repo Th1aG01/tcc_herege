@@ -1,0 +1,630 @@
+--- USB01/comunicacao_usb.py
++++ USB02/comunicacao_usb.py
+@@ -1,11 +1,12 @@
+-"""USB 01: transporte JSON v2 do ESP32, sem dependência do Tkinter.
++"""USB 01/02: transporte JSON v2 do ESP32, sem dependência do Tkinter.
+ 
+ Somente o worker acessa a porta serial. A interface apenas envia intenções e
+ consome notificações da fila `eventos`; jamais executa I/O serial na thread GUI.
+-Nesta etapa, os únicos comandos emitidos são IDENTIFICAR e STATUS.
++USB 02 acrescenta calibração/tara sem habilitar aquisição ou ignição.
+ """
+ 
+ import json
++import math
+ import queue
+ import re
+ import threading
+@@ -19,6 +20,9 @@
+ INTERVALO_IDENTIFICACAO = 1.5
+ TIMEOUT_STATUS = 2.5
+ TENTATIVAS_STATUS = 3  # mesmo ID e payload nas retransmissões
++TIMEOUT_OPERACAO = 2.5
++TIMEOUT_TARA_TERMINAL = 6.5  # firmware encerra em até 3000 ms; margem USB/worker
++TENTATIVAS_TARA = 2  # mesmo ID não executa a tara novamente
+ INTERVALO_MONITORAMENTO = 7.0
+ SESSAO_RE = re.compile(r"[0-9a-fA-F]{16}\Z")
+ 
+@@ -56,6 +60,37 @@
+     return mensagem
+ 
+ 
++def validar_coeficiente(coeficiente):
++    """O protocolo exige número JSON finito, não nulo, em contagens/kgf."""
++    if isinstance(coeficiente, bool) or not isinstance(coeficiente, (float, int)):
++        raise ValueError("Coeficiente deve ser numérico em contagens/kgf")
++    try:
++        valor = float(coeficiente)
++    except (ValueError, OverflowError) as erro:
++        raise ValueError("Coeficiente inválido") from erro
++    if not math.isfinite(valor) or valor == 0:
++        raise ValueError("Coeficiente precisa ser finito e diferente de zero")
++    return valor
++
++
++def permitir_operacao(status, comando):
++    """Bloqueios conservadores; o firmware continua autoridade final."""
++    if not isinstance(status, dict) or not isinstance(status.get("estado"), str):
++        return "Aguarde um STATUS válido do ESP32"
++    if any(not isinstance(status.get(chave), dict) for chave in ("sensor", "calibracao", "tara", "aquisicao")):
++        return "STATUS incompleto; confirme sensor, calibração e tara antes de operar"
++    if status["estado"] != "OCIOSO" or status.get("aquisicao", {}).get("ativa") or status.get("aquisicao", {}).get("preparando"):
++        return "ESP32 não está ocioso; alteração de calibração/tara bloqueada"
++    if status.get("tara", {}).get("em_andamento"):
++        return "Tara já em andamento no ESP32"
++    if comando == "TARA":
++        if not status.get("calibracao", {}).get("configurada"):
++            return "Configure um coeficiente antes de executar a tara"
++        if not status.get("sensor", {}).get("respondendo"):
++            return "HX711 não está respondendo; verifique o sensor"
++    return None
++
++
+ def listar_portas():
+     """Retorna (nome, descrição) das portas reconhecidas; não abre nenhuma."""
+     try:
+@@ -82,6 +117,8 @@
+         self._identificacao_iniciada = 0.0
+         self._identificacao_enviada = 0.0
+         self._pedido = None
++        self._ultimo_status = None
++        self._reconciliar = None
+         self._ultima_consulta = 0.0
+         self._buffer = bytearray()
+         self._descartando = False
+@@ -96,6 +133,15 @@
+ 
+     def consultar_status(self):
+         self._acoes.put(("status", None))
++
++    def configurar_calibracao(self, coeficiente):
++        self._acoes.put(("configurar_calibracao", validar_coeficiente(coeficiente)))
++
++    def consultar_calibracao(self):
++        self._acoes.put(("consultar_calibracao", None))
++
++    def executar_tara(self):
++        self._acoes.put(("tara", None))
+ 
+     def desconectar(self):
+         self._acoes.put(("desconectar", None))
+@@ -137,6 +183,8 @@
+         self._identidade = None
+         self._maior_id = 0
+         self._pedido = None
++        self._ultimo_status = None
++        self._reconciliar = None
+         self._identificacao_iniciada = monotonic()
+         self._identificacao_enviada = 0.0
+         self._publicar("conectando", porta=porta)
+@@ -149,7 +197,12 @@
+         self._fase = "fechado"
+         self._sessao = None
+         self._identidade = None
++        if self._pedido is not None and self._pedido.get("comando") not in (None, "STATUS"):
++            self._publicar("operacao_interrompida", comando=self._pedido["comando"],
++                           motivo=motivo or "Conexão encerrada antes da confirmação")
+         self._pedido = None
++        self._ultimo_status = None
++        self._reconciliar = None
+         self._buffer.clear()
+         self._descartando = False
+         if serial_atual is not None:
+@@ -185,17 +238,54 @@
+             "id": self._maior_id, "comando": "STATUS",
+         }
+         self._pedido = {"conteudo": pedido, "id": self._maior_id, "tentativas": 1,
+-                        "expira": monotonic() + TIMEOUT_STATUS, "inicial": inicial}
++                        "expira": monotonic() + TIMEOUT_STATUS, "inicial": inicial,
++                        "comando": "STATUS"}
+         self._enviar(pedido)
+         if inicial:
+             self._fase = "status_inicial"
+         self._publicar("consultando", inicial=inicial)
+ 
++    def _enviar_operacao(self, comando, **parametros):
++        if self._fase != "pronto" or self._sessao is None or self._pedido is not None or self._reconciliar:
++            self._publicar("operacao_bloqueada", comando=comando,
++                           motivo="USB ainda não está pronto ou há consulta/operação pendente")
++            return
++        if comando != "CONSULTAR_CALIBRACAO":
++            motivo = permitir_operacao(self._ultimo_status, comando)
++            if motivo:
++                self._publicar("operacao_bloqueada", comando=comando, motivo=motivo)
++                return
++        if self._maior_id >= 4294967295:
++            raise FalhaUSB("Limite de IDs da sessão atingido")
++        self._maior_id += 1
++        pedido = {"protocolo": 2, "tipo": "comando", "sessao": self._sessao,
++                  "id": self._maior_id, "comando": comando, **parametros}
++        self._pedido = {"conteudo": pedido, "id": self._maior_id, "comando": comando,
++                        "tentativas": 1, "expira": monotonic() + TIMEOUT_OPERACAO,
++                        "inicial": False, "aceito": False}
++        self._enviar(pedido)
++        self._publicar("operacao_iniciada", comando=comando, id=self._maior_id)
++
++    def _finalizar_operacao(self, resultado, descricao=""):
++        """Operação só fica reconciliada quando um novo STATUS retornar."""
++        pedido = self._pedido
++        comando = pedido["comando"]
++        self._pedido = None
++        self._ultimo_status = None  # invalida retrato antes de nova consulta
++        self._reconciliar = {"comando": comando, "resultado": resultado, "descricao": descricao}
++        self._publicar("operacao_resultado", comando=comando, resultado=resultado,
++                       descricao=descricao)
++        self._enviar_status()
++
+     def _reiniciar_identificacao(self, motivo):
+         """Descarta pedidos em voo e relembra a sessão após reinício do ESP."""
+         self._publicar("aviso", mensagem=motivo)
+         self._fase = "identificando"
++        if self._pedido is not None and self._pedido.get("comando") != "STATUS":
++            self._publicar("operacao_interrompida", comando=self._pedido["comando"], motivo=motivo)
+         self._pedido = None
++        self._reconciliar = None
++        self._ultimo_status = None
+         self._sessao = None
+         self._identidade = None
+         self._buffer.clear()
+@@ -240,34 +330,75 @@
+         if tipo == "erro":
+             codigo = str(msg.get("codigo", "ERRO_DESCONHECIDO"))
+             descricao = str(msg.get("descricao", "Sem descrição"))
+-            # Registrar até erros emergenciais sem sessão (memória insuficiente).
+             self._publicar("erro_esp", codigo=codigo, descricao=descricao, mensagem=msg)
+-            if codigo == "SESSAO_INVALIDA" or msg.get("sessao") != self._sessao:
++            if codigo == "SESSAO_INVALIDA" or (msg.get("sessao") not in (None, self._sessao)):
+                 self._reiniciar_identificacao("ESP32 informou sessão inválida/divergente; identificando novamente")
+             elif self._pedido is not None and msg.get("id") == self._pedido["id"]:
+                 if self._pedido["inicial"]:
+                     raise FalhaUSB(f"STATUS inicial rejeitado: {codigo}: {descricao}")
+-                self._pedido = None
++                if self._pedido["comando"] == "TARA" and codigo in ("HX711_TARA_TIMEOUT",):
++                    # Firmware emite erro e depois evento terminal TARA_FALHOU.
++                    return
++                if self._pedido["comando"] == "STATUS":
++                    self._pedido = None
++                else:
++                    self._finalizar_operacao("rejeitado", f"{codigo}: {descricao}")
+             return
+         if msg.get("sessao") != self._sessao:
+-            # A identificação especial, sem efeitos, confirma a sessão atual.
+             self._reiniciar_identificacao("Sessão USB divergente; verificando reinício do ESP32")
+             return
+         if tipo == "evento":
+             self._publicar("evento_esp", mensagem=msg)
+-            return
+-        if tipo != "resposta" or msg.get("comando") != "STATUS" or self._pedido is None:
++            if (self._pedido is not None and self._pedido["comando"] == "TARA"
++                    and type(msg.get("id")) is int and msg["id"] == self._pedido["id"]
++                    and msg.get("codigo") in ("TARA_CONCLUIDA", "TARA_FALHOU")
++                    and msg.get("fase") in ("concluido", "falhou")):
++                sucesso = msg["codigo"] == "TARA_CONCLUIDA" and msg["fase"] == "concluido"
++                self._finalizar_operacao("concluido" if sucesso else "falhou", msg.get("descricao", ""))
++            return
++        if tipo != "resposta" or self._pedido is None:
+             return
+         if type(msg.get("id")) is not int or msg["id"] != self._pedido["id"]:
+-            return  # atraso/duplicata de consulta anterior
+-        if msg.get("ok") is not True or msg.get("fase") != "concluido":
+-            raise FalhaUSB("STATUS não foi concluído com sucesso")
+-        if not isinstance(msg.get("estado"), str) or not isinstance(msg.get("usb"), dict):
+-            raise FalhaUSB("STATUS sem campos essenciais esperados")
+-        self._pedido = None
+-        self._fase = "pronto"
+-        self._ultima_consulta = monotonic()
+-        self._publicar("status", status=msg, identidade=self._identidade, porta=self._porta)
++            return  # resposta atrasada/duplicada
++        pedido = self._pedido
++        comando = pedido["comando"]
++        if msg.get("comando") != comando:
++            return
++        if comando == "STATUS":
++            if msg.get("ok") is not True or msg.get("fase") != "concluido":
++                raise FalhaUSB("STATUS não foi concluído com sucesso")
++            if not isinstance(msg.get("estado"), str) or not isinstance(msg.get("usb"), dict):
++                raise FalhaUSB("STATUS sem campos essenciais esperados")
++            self._pedido = None
++            self._fase = "pronto"
++            self._ultimo_status = msg
++            self._ultima_consulta = monotonic()
++            self._publicar("status", status=msg, identidade=self._identidade, porta=self._porta)
++            if self._reconciliar is not None:
++                self._publicar("operacao_reconciliada", **self._reconciliar, status=msg)
++                self._reconciliar = None
++            return
++        if msg.get("ok") is not True:
++            self._finalizar_operacao("rejeitado", "Resposta não confirmou o comando")
++            return
++        fase = msg.get("fase")
++        if comando == "TARA":
++            if fase == "aceito":
++                pedido["aceito"] = True
++                pedido["expira"] = monotonic() + TIMEOUT_TARA_TERMINAL
++                self._publicar("tara_aceita", id=pedido["id"])
++            else:
++                self._finalizar_operacao("falhou", f"Resposta inesperada para TARA: {fase}")
++            return
++        if fase != "concluido":
++            self._finalizar_operacao("falhou", f"Fase inesperada para {comando}: {fase}")
++            return
++        if comando == "CONSULTAR_CALIBRACAO":
++            if not isinstance(msg.get("calibracao"), dict) or not isinstance(msg.get("tara"), dict):
++                self._finalizar_operacao("falhou", "CONSULTAR_CALIBRACAO sem dados de calibração/tara")
++                return
++            self._publicar("calibracao_consultada", calibracao=msg["calibracao"], tara=msg["tara"])
++        self._finalizar_operacao("concluido")
+ 
+     def _receber(self, bloco):
+         agora = monotonic()
+@@ -298,11 +429,18 @@
+             if agora - self._identificacao_enviada >= INTERVALO_IDENTIFICACAO:
+                 self._enviar_identificar()  # ID 0 é especial e repetível
+         elif self._pedido is not None and agora >= self._pedido["expira"]:
+-            if self._pedido["tentativas"] >= TENTATIVAS_STATUS:
+-                raise FalhaUSB("Sem resposta ao STATUS (timeout após retransmissões idênticas)")
+-            self._enviar(self._pedido["conteudo"])
+-            self._pedido["tentativas"] += 1
+-            self._pedido["expira"] = monotonic() + TIMEOUT_STATUS
++            pedido = self._pedido
++            comando = pedido["comando"]
++            tentativas = TENTATIVAS_TARA if comando == "TARA" else TENTATIVAS_STATUS
++            if pedido["tentativas"] >= tentativas:
++                if comando == "STATUS":
++                    raise FalhaUSB("Sem resposta ao STATUS (timeout após retransmissões idênticas)")
++                self._finalizar_operacao("timeout", f"Sem confirmação de {comando}; estado incerto, consultando STATUS")
++            else:
++                # Retransmissão idêntica, preservando idempotência do firmware.
++                self._enviar(pedido["conteudo"])
++                pedido["tentativas"] += 1
++                pedido["expira"] = monotonic() + (TIMEOUT_TARA_TERMINAL if comando == "TARA" else TIMEOUT_STATUS if comando == "STATUS" else TIMEOUT_OPERACAO)
+         elif (self._fase == "pronto" and self._pedido is None
+               and agora - self._ultima_consulta >= INTERVALO_MONITORAMENTO):
+             self._enviar_status()
+@@ -323,6 +461,12 @@
+                     self._abrir(argumento)
+                 elif acao == "status" and self._fase == "pronto":
+                     self._enviar_status()
++                elif acao == "configurar_calibracao":
++                    self._enviar_operacao("CONFIGURAR_CALIBRACAO", coeficiente=argumento)
++                elif acao == "consultar_calibracao":
++                    self._enviar_operacao("CONSULTAR_CALIBRACAO")
++                elif acao == "tara":
++                    self._enviar_operacao("TARA")
+                 if self._serial is not None:
+                     # Uma leitura curta, mesmo em USB com fluxo fragmentado.
+                     tamanho = min(256, max(1, int(self._serial.in_waiting)))
+--- USB01/main.py
++++ USB02/main.py
+@@ -9,7 +9,7 @@
+ import traceback
+ from datetime import date
+ from time import perf_counter
+-from tkinter import font, ttk
++from tkinter import font, ttk, messagebox
+ 
+ from calendario import Calendario
+ from confirmacao_motor import ConfirmacaoMotor
+@@ -19,10 +19,10 @@
+ from perfis_calibracao import BancoPerfis
+ from calibracao import AbaCalibracao
+ from log_erros import JanelaLog, RegistroErros, caminho_log_padrao
+-from comunicacao_usb import ComunicacaoUSB, FalhaUSB, listar_portas
+-
+-
+-VERSAO = "06 / USB 01"
++from comunicacao_usb import ComunicacaoUSB, FalhaUSB, listar_portas, permitir_operacao, validar_coeficiente
++
++
++VERSAO = "06 / USB 02"
+ 
+ 
+ def formatar_tempo(segundos):
+@@ -118,6 +118,11 @@
+         self.usb_porta = tk.StringVar(self)
+         self.usb_informacoes = tk.StringVar(self, value="USB ainda não conectado.")
+         self.comunicacao_usb = ComunicacaoUSB()
++        self.usb_status_real = None
++        self.usb_pronto = False
++        self.usb_operacao_pendente = None
++        self.usb_calibracao_texto = tk.StringVar(
++            self, value="Calibração ESP32: aguardando conexão. Valores locais não foram enviados.")
+         self._conexoes = {"USB": "desconectado", "LoRa": "desconectado"}
+ 
+         familias = set(font.families(self))
+@@ -399,7 +404,7 @@
+         self.rotulo_perfil.grid(row=11, column=0, sticky="ew", pady=(0, 12))
+         self.botao_tara = ttk.Button(
+             painel, text="Tara / zerar leitura", style="Acao.TButton",
+-            command=lambda: self._mostrar_previa("Tara / zerar leitura"),
++            command=self._executar_tara_usb, state="disabled",
+         )
+         self.botao_tara.grid(row=12, column=0, sticky="ew", pady=(0, 8))
+         linha_execucao = ttk.Frame(painel, style="Painel.TFrame")
+@@ -455,7 +460,7 @@
+         ttk.Separator(painel, style="Painel.TSeparator").grid(
+             row=22, column=0, sticky="ew", pady=16
+         )
+-        ttk.Label(painel, text="Conexão USB · Etapa 01", style="Secao.TLabel").grid(
++        ttk.Label(painel, text="Conexão USB · Etapas 01–02", style="Secao.TLabel").grid(
+             row=23, column=0, sticky="w", pady=(0, 8)
+         )
+         linha_porta = ttk.Frame(painel, style="Painel.TFrame")
+@@ -494,6 +499,22 @@
+             wraplength=265, justify="left",
+         )
+         self.rotulo_usb.grid(row=27, column=0, sticky="ew", pady=(8, 0))
++        ttk.Separator(painel, style="Painel.TSeparator").grid(
++            row=28, column=0, sticky="ew", pady=(12, 10))
++        ttk.Label(painel, text="Calibração e tara · USB 02", style="Secao.TLabel").grid(
++            row=29, column=0, sticky="w", pady=(0, 8))
++        self.botao_aplicar_coeficiente = ttk.Button(
++            painel, text="Aplicar coeficiente do perfil ao ESP32", style="Acao.TButton",
++            command=self._aplicar_calibracao_usb, state="disabled")
++        self.botao_aplicar_coeficiente.grid(row=30, column=0, sticky="ew", pady=(0, 8))
++        self.botao_consultar_calibracao = ttk.Button(
++            painel, text="Consultar calibração no ESP32", style="Acao.TButton",
++            command=self._consultar_calibracao_usb, state="disabled")
++        self.botao_consultar_calibracao.grid(row=31, column=0, sticky="ew", pady=(0, 8))
++        self.rotulo_calibracao_usb = ttk.Label(
++            painel, textvariable=self.usb_calibracao_texto, style="Discreto.TLabel",
++            wraplength=265, justify="left")
++        self.rotulo_calibracao_usb.grid(row=32, column=0, sticky="ew", pady=(0, 8))
+         self.bind("<Control-l>", self.abrir_log)
+         self.painel_esquerdo.vincular_controles()
+ 
+@@ -522,6 +543,9 @@
+         self.botao_portas_usb.state(["disabled"])
+         self.seletor_usb.state(["disabled"])
+         self.usb_informacoes.set(f"Conectando em {porta} / 115200 baud...")
++        self.usb_pronto = False
++        self.usb_status_real = None
++        self._atualizar_controles_calibracao_usb()
+         self.comunicacao_usb.conectar(porta)
+ 
+     def _desconectar_usb(self):
+@@ -532,6 +556,91 @@
+     def _consultar_status_usb(self):
+         self.botao_status_usb.state(["disabled"])
+         self.comunicacao_usb.consultar_status()
++
++    def _atualizar_controles_calibracao_usb(self):
++        livre = self.usb_pronto and self.usb_operacao_pendente is None and not self.em_teste
++        disponivel = livre and isinstance(self.usb_status_real, dict)
++        status = self.usb_status_real if disponivel else None
++        motivo = permitir_operacao(status, "CONFIGURAR_CALIBRACAO") if status else "Não conectado"
++        pode_configurar = disponivel and self.perfil_carregado is not None and motivo is None
++        pode_tara = disponivel and permitir_operacao(status, "TARA") is None
++        self.botao_aplicar_coeficiente.state(["!disabled"] if pode_configurar else ["disabled"])
++        self.botao_consultar_calibracao.state(["!disabled"] if livre else ["disabled"])
++        self.botao_tara.state(["!disabled"] if pode_tara else ["disabled"])
++
++    def _atualizar_calibracao_usb(self, status):
++        calibracao, tara = status.get("calibracao", {}), status.get("tara", {})
++        if not isinstance(calibracao, dict) or not isinstance(tara, dict):
++            self.usb_calibracao_texto.set("STATUS do ESP32 sem campos de calibração/tara.")
++            return
++        coef = calibracao.get("coeficiente", "?")
++        configurada = calibracao.get("configurada") is True
++        pronta = calibracao.get("pronta_para_uso") is True
++        if tara.get("em_andamento") is True:
++            texto_tara = f"executando ({tara.get('leituras', '?')}/{tara.get('necessarias', 10)} leituras)"
++        else:
++            texto_tara = "pronta" if tara.get("pronta") is True else "pendente"
++        self.usb_calibracao_texto.set(
++            f"ESP32: coeficiente {coef} contagens/kgf\n"
++            f"Configuração: {'recebida' if configurada else 'não configurada'} | Tara: {texto_tara}\n"
++            f"Pronta operacionalmente: {'sim' if pronta else 'não'}.\n"
++            "A configuração não comprova calibração física. Não usar valor provisório para medições.")
++
++    def _aplicar_calibracao_usb(self):
++        perfil = self.perfil_carregado
++        if perfil is None or self.banco_perfis.erro_leitura:
++            self.feedback.set("Carregue um perfil válido antes de configurar o ESP32.")
++            return
++        if not self.usb_pronto or self.usb_operacao_pendente or self.em_teste:
++            self.feedback.set("USB não está pronto para alterar a calibração.")
++            return
++        motivo = permitir_operacao(self.usb_status_real, "CONFIGURAR_CALIBRACAO")
++        if motivo:
++            self.feedback.set(motivo)
++            return
++        try:
++            coeficiente = validar_coeficiente(perfil.coeficiente)
++        except ValueError as erro:
++            self.registrar_erro("Calibração USB", str(erro))
++            self.feedback.set(str(erro))
++            return
++        confirmar = messagebox.askyesno(
++            "Aplicar calibração ao ESP32",
++            f"Perfil: {perfil.nome}\nCoeficiente: {coeficiente:g} contagens/kgf.\n\n"
++            "A operação invalida a tara atual. Execute uma nova TARA sem carga.\n"
++            "Confirma o envio? Esta ação NÃO valida metrologicamente o coeficiente.",
++            parent=self)
++        if not confirmar:
++            return
++        self.usb_operacao_pendente = "CONFIGURAR_CALIBRACAO"
++        self.usb_calibracao_texto.set("Enviando coeficiente; aguardando confirmação e STATUS do ESP32...")
++        self._atualizar_controles_calibracao_usb()
++        self.comunicacao_usb.configurar_calibracao(coeficiente)
++
++    def _consultar_calibracao_usb(self):
++        if not self.usb_pronto or self.usb_operacao_pendente:
++            return
++        self.usb_operacao_pendente = "CONSULTAR_CALIBRACAO"
++        self._atualizar_controles_calibracao_usb()
++        self.feedback.set("Consultando calibração e tara do ESP32...")
++        self.comunicacao_usb.consultar_calibracao()
++
++    def _executar_tara_usb(self):
++        if not self.usb_pronto or self.usb_operacao_pendente or self.em_teste:
++            self.feedback.set("USB indisponível ou operação pendente. Tara não enviada.")
++            return
++        motivo = permitir_operacao(self.usb_status_real, "TARA")
++        if motivo:
++            self.feedback.set(motivo)
++            return
++        if not messagebox.askyesno("Executar tara", "Confirma que a célula está SEM CARGA?\n\n"
++                                   "A tara depende de 10 leituras do HX711. A aceitação do comando não indica conclusão.",
++                                   parent=self):
++            return
++        self.usb_operacao_pendente = "TARA"
++        self.usb_calibracao_texto.set("Tara solicitada; aguardando confirmação terminal do ESP32...")
++        self._atualizar_controles_calibracao_usb()
++        self.comunicacao_usb.executar_tara()
+ 
+     def _processar_eventos_usb(self):
+         """Único lugar que conecta notificações do worker aos widgets Tk."""
+@@ -543,6 +652,11 @@
+                 break
+             tipo = evento["tipo"]
+             if tipo == "conectando":
++                self.usb_pronto = False
++                self.usb_status_real = None
++                self.usb_operacao_pendente = None
++                self.usb_calibracao_texto.set("Aguardando STATUS após identificação USB...")
++                self._atualizar_controles_calibracao_usb()
+                 self.atualizar_indicador_conexao("USB", "desconectado")
+                 self.botao_status_usb.state(["disabled"])
+                 self.usb_informacoes.set(f"Identificando ESP32 em {evento['porta']}...")
+@@ -557,6 +671,10 @@
+                 self.botao_status_usb.state(["disabled"])
+             elif tipo == "status":
+                 status, ident = evento["status"], evento["identidade"]
++                self.usb_pronto = True
++                self.usb_status_real = status
++                self._atualizar_calibracao_usb(status)
++                self._atualizar_controles_calibracao_usb()
+                 self.atualizar_indicador_conexao("USB", "conectado")
+                 self.botao_status_usb.state(["!disabled"])
+                 self.usb_informacoes.set(
+@@ -569,6 +687,34 @@
+                     f"Calibração: {'pronta' if status.get('calibracao', {}).get('pronta_para_uso') else 'não pronta'}"
+                 )
+                 self.feedback.set(f"STATUS recebido de {evento['porta']}: {status['estado']}. Sem aquisição integrada.")
++            elif tipo == "operacao_iniciada":
++                self.feedback.set(f"{evento['comando']} enviado; aguardando ESP32 (ID {evento['id']}).")
++            elif tipo == "tara_aceita":
++                self.feedback.set("TARA aceita; aguardando TARA_CONCLUIDA/TARA_FALHOU do ESP32.")
++            elif tipo == "calibracao_consultada":
++                self.feedback.set("CONSULTAR_CALIBRACAO recebido; conferindo STATUS operacional.")
++            elif tipo == "operacao_resultado":
++                resultado = evento["resultado"]
++                self.feedback.set(f"{evento['comando']}: {resultado}. Conferindo STATUS...")
++                if resultado != "concluido":
++                    self.registrar_erro("Calibração USB", f"{evento['comando']}: {resultado}. {evento['descricao']}", nivel="AVISO")
++            elif tipo == "operacao_reconciliada":
++                self.usb_operacao_pendente = None
++                self._atualizar_controles_calibracao_usb()
++                resultado = evento["resultado"]
++                if resultado == "concluido":
++                    self.feedback.set(f"{evento['comando']} confirmado pelo ESP32; estado atualizado por STATUS.")
++                else:
++                    self.feedback.set(f"{evento['comando']}: {resultado}. Consulte log e estado atual do ESP32.")
++            elif tipo == "operacao_bloqueada":
++                self.usb_operacao_pendente = None
++                self._atualizar_controles_calibracao_usb()
++                self.feedback.set(f"{evento['comando']} não enviado: {evento['motivo']}")
++                self.registrar_erro("Calibração USB", f"Bloqueado: {evento['motivo']}", nivel="AVISO")
++            elif tipo == "operacao_interrompida":
++                self.usb_operacao_pendente = None
++                self._atualizar_controles_calibracao_usb()
++                self.registrar_erro("Calibração USB", f"{evento['comando']} interrompido: {evento['motivo']}", nivel="AVISO")
+             elif tipo == "aviso":
+                 self.registrar_erro("USB/JSON", evento["mensagem"], nivel="AVISO")
+             elif tipo == "erro_esp":
+@@ -579,6 +725,11 @@
+                 self.feedback.set(f"Falha USB: {evento['mensagem']}")
+                 self.usb_informacoes.set(f"Falha USB: {evento['mensagem']}")
+             elif tipo == "desconectado":
++                self.usb_pronto = False
++                self.usb_status_real = None
++                self.usb_operacao_pendente = None
++                self.usb_calibracao_texto.set("ESP32 desconectado; estado de calibração/tara desconhecido.")
++                self._atualizar_controles_calibracao_usb()
+                 self.atualizar_indicador_conexao("USB", "erro" if evento["falha"] else "desconectado")
+                 self.botao_conectar_usb.state(["!disabled"])
+                 self.botao_desconectar_usb.state(["disabled"])
+@@ -602,18 +753,21 @@
+         if self.em_teste:
+             return False
+         self.perfil_carregado = perfil
+-        self.perfil_texto.set(f"Perfil na interface: {perfil.nome}")
++        self.perfil_texto.set(f"Perfil na interface: {perfil.nome} (não enviado ao ESP32)")
++        self._atualizar_controles_calibracao_usb()
+         return True
+ 
+     def perfil_foi_salvo(self, perfil):
+         if self.perfil_carregado and self.perfil_carregado.identificador == perfil.identificador:
+             self.perfil_carregado = None
+             self.perfil_texto.set("Perfil alterado: carregue novamente")
++            self._atualizar_controles_calibracao_usb()
+ 
+     def perfil_foi_excluido(self, identificador):
+         if self.perfil_carregado and self.perfil_carregado.identificador == identificador:
+             self.perfil_carregado = None
+             self.perfil_texto.set("Perfil na interface: nenhum")
++            self._atualizar_controles_calibracao_usb()
+ 
+     def abrir_memoria(self):
+         self.abas.select(self.aba_memoria)
+@@ -651,6 +805,7 @@
+         self.feedback.set("Teste iniciado em demonstração.")
+         self._atualizar_cronometro()
+         self.aba_calibracao.atualizar_acoes()
++        self._atualizar_controles_calibracao_usb()
+ 
+     def _parar_teste(self):
+         if not self.em_teste:
+@@ -667,6 +822,7 @@
+         self.botao_parar.state(["disabled"])
+         self.feedback.set("Teste encerrado. Tempo final mantido no cronômetro.")
+         self.aba_calibracao.atualizar_acoes()
++        self._atualizar_controles_calibracao_usb()
+ 
+     def _atualizar_cronometro(self):
+         self._cronometro_after = None
+--- USB01/calibracao.py
++++ USB02/calibracao.py
+@@ -144,7 +144,7 @@
+         self.entradas = {}
+         descricoes = (
+             ("nome", "Nome do perfil *"), ("celula", "Identificação da célula"),
+-            ("coeficiente", "Coeficiente de calibração *"), ("capacidade_kgf", "Capacidade nominal (kgf)"),
++            ("coeficiente", "Coeficiente (contagens/kgf) *"), ("capacidade_kgf", "Capacidade nominal (kgf)"),
+         )
+         for indice, (chave, rotulo) in enumerate(descricoes):
+             linha, coluna = divmod(indice, 2)
+@@ -161,7 +161,7 @@
+         self.observacoes.grid(row=3, column=0, columnspan=2, sticky="ew")
+         self.observacoes.bind("<Tab>", lambda evento: self.app._mudar_foco(self.observacoes, 1))
+         self.observacoes.bind("<Shift-Tab>", lambda evento: self.app._mudar_foco(self.observacoes, -1))
+-        ttk.Label(corpo, text="Unidade padrão: kgf. Informe o coeficiente calibrado em kgf. A capacidade é opcional.",
++        ttk.Label(corpo, text="Empuxo em kgf; coeficiente em contagens/kgf. Configurar no ESP exige nova tara. A capacidade é opcional.",
+                   style="Discreto.TLabel", wraplength=470, justify="left").grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 0))
+         self.formulario.vincular_controles()
+         acoes = ttk.Frame(self.editor, style="Painel.TFrame")
+@@ -326,7 +326,7 @@
+         if not self.app.carregar_perfil(perfil):
+             self.mensagem.set("Pare o teste antes de carregar outro perfil.")
+             return
+-        self.mensagem.set(f"Perfil “{perfil.nome}” carregado na interface. Nenhum valor enviado ao ESP32.")
++        self.mensagem.set(f"Perfil “{perfil.nome}” selecionado localmente. Use Aplicar coeficiente no painel USB 02 para enviar ao ESP32.")
+ 
+     def importar_perfis(self):
+         if self.banco.erro_leitura:
+--- USB01/perfis_calibracao.py
++++ USB02/perfis_calibracao.py
+@@ -165,7 +165,11 @@
+             conteudo = self.caminho.read_bytes()
+         except FileNotFoundError:
+             return
+-        documento = json.loads(conteudo)
++        # Mesmo validador estrito utilizado na importação; nenhum perfil ambíguo
++        # deve ser carregado ou usado como fonte de coeficiente USB.
++        documento = json.loads(conteudo.decode("utf-8-sig"),
++                               object_pairs_hook=_objeto_sem_chaves_repetidas,
++                               parse_constant=_rejeitar_constante)
+         if not isinstance(documento, dict) or documento.get("versao") != 1 or not isinstance(documento.get("perfis"), list):
+             raise ValueError("Formato de arquivo não reconhecido.")
+         perfis = {}

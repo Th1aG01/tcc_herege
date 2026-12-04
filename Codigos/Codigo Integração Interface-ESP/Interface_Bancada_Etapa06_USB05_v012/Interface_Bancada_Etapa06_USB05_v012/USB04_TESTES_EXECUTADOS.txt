@@ -1,0 +1,21 @@
+USB 04 v0.1 - testes simulados executados em 17/11/2026
+Base: interface USB 03 v0.1.1 + adição USB04, sem hardware ESP32
+
+python -m unittest -q test_usb01.py test_usb02.py test_usb03.py test_usb04.py
+  55/55 OK (11 USB01 + 16 USB02 + 14 USB03 + 14 USB04)
+
+xvfb-run -a python -m unittest -q test_gui_usb02.py test_gui_usb03.py test_gui_usb04.py
+  12/12 OK (3 USB02 + 6 USB03 + 3 USB04)
+
+python -m compileall -q .
+  Sem erro de sintaxe.
+
+Total: 67/67 testes automatizados aprovados, em simulação de porta serial e ambiente gráfico Xvfb.
+Confirmação física da USB04 no ESP32: NÃO EXECUTADA nesta entrega.
+
+Cobertura: catálogo 0/1/várias páginas; revisão e recomeço limitado; recuperação
+0/1/4/5/8/9/297 slots; tamanho variável de blocos; CRC reportado, duplicatas,
+lacunas, índice e bloco_id; concluído/incompleto/legado; exportação CSV/JSON;
+perda de conexão, timeout/retransmissão do mesmo ID e UI não bloqueante.
+
+Limitações: testes não medem latência real da USB/Windows nem CRC binário independente.

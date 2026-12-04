@@ -1,0 +1,3 @@
+Interface Bancada de Empuxo • Etapa 06 / USB 07 v0.1.0 CANDIDATA
+03/12/2026 • base USB 06 v0.1.0 • alvo contratual V0.17.1 R1
+Desenvolvimento offline. Parecer da Coordenação e validação física pendentes.

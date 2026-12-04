@@ -1,0 +1,10 @@
+Projeto TCC BRAVO / UNIVAP — Interface de bancada
+Versão ativa: Interface Etapa 06 + USB 03 v0.1
+Firmware de referência (não modificado): ESP32 V0.17.1 R1 — LittleFS interno — USB JSON v2
+Data: 16/11/2026
+Estado: IMPLEMENTADO, VALIDADO EM SOFTWARE, PENDENTE DE VALIDAÇÃO FÍSICA USB 03.
+Base conservada: USB 02 v0.1 aprovada com ressalvas em Checkpoint 09.
+USB03: INICIAR, FINALIZAR, AQUISICAO_INICIADA, ENSAIO_ENCERRADO, amostras espontâneas, gráfico/tempo do ESP32.
+Atenção: dados com coeficiente provisório NÃO constituem medições calibradas.
+Não foram integrados ignição, exportação, catálogo/recuperação de ensaios, LoRa receptor ou Flash externa.
+Consultar USB03_ALTERACOES.md e USB03_VALIDACAO.md.

@@ -1,0 +1,6 @@
+USB 05 v0.1.2 — validação em Linux sem ESP32 físico, 17/11/2026
+python -m unittest -q test_usb01.py test_usb02.py test_usb03.py test_usb04.py test_usb05.py test_usb05_grafico.py: 66/66 OK
+xvfb-run -a python -m unittest -q test_gui_usb02.py test_gui_usb03.py test_gui_usb04.py test_gui_usb05.py test_gui_usb05_layout.py: 19/19 OK
+python -m compileall -q .: OK
+Interface em 1336x870: 11 linhas visíveis (12 itens simulados); 960x650: 3 linhas visíveis.
+Não testado: visualização no Windows, hardware ESP32, integridade física da célula ou calibração.

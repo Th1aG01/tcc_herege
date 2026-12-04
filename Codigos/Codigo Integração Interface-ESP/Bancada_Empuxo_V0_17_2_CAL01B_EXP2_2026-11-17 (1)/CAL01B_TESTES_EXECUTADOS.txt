@@ -1,0 +1,22 @@
+CAL01B EXP2 — RESULTADOS REAIS DE SOFTWARE — 2026-11-17
+
+Biblioteca: ArduinoJson.zip fornecida pelo operador: ArduinoJson 7.4.3 (library.properties)
+Ambiente: Linux; g++ 14.2.0; Python 3.13.5; C++17; ASan e UBSan
+Original R1 ZIP: SHA256 0c077d4e5c61982fb58cc73fb96214bb412a03a6369b5f125acaa7f404a4b3af
+Original EXP1 ZIP: SHA256 d21fde8fc8c76874496bb4f59b088caa807779f22df95d0f28b019a035f1aacd
+Estáticos: 15 de 15 APROVADOS
+Compilação nativa -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined: EXIT 0
+Runner C++: 174 de 174 APROVADOS (141 históricos, 33 HX711)
+ASan/UBSan: nenhuma falha relatada nos resultados executados
+STATUS durante HX: 1369 bytes (ArduinoJson real, cenário hx_status_tamanho)
+Terminal 32 contagens negativas extremas/id max: 712 bytes (ArduinoJson real, cenário hx_terminal_tamanho)
+Compilação Arduino IDE 2.3.10: evidência screenshot apresentada pelo operador, sem upload;
+  programa 397188 bytes (30%), variáveis globais 63252 bytes (19%);
+  toolchain/core/partição não verificados por log completo neste ambiente.
+ESP32 placa física: NÃO COMPILADO NESTE AMBIENTE, NÃO GRAVADO, NÃO TESTADO FISICAMENTE.
+Python fonte real: NÃO INTEGRADA.
+A versão oficial V0.17.1 R1 não foi alterada.
+
+Arquivos de evidência associados: CAL01B_EXP2_TESTES_ESTATICOS.log,
+CAL01B_EXP2_COMPILACAO_CPP.txt, CAL01B_EXP2_TESTES_174.log,
+CAL01B_EXP2_RESULTADOS_174.json, CAL01B_EXP2_RELATORIO_VALIDACAO_2026-11-17.md.

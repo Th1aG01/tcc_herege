@@ -1,0 +1,18 @@
+$ python -m unittest -q test_usb01.py test_usb02.py test_usb03.py
+exit=0
+----------------------------------------------------------------------
+Ran 41 tests in 3.333s
+
+OK
+
+
+$ xvfb-run -a python -m unittest -q test_gui_usb02.py test_gui_usb03.py
+exit=0
+----------------------------------------------------------------------
+Ran 9 tests in 3.731s
+
+OK
+
+
+$ python -m compileall -q .
+exit=0

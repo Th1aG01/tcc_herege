@@ -1,0 +1,18 @@
+VERSAO EXPERIMENTAL: V0.17.2-CAL01B-EXP2
+PROJETO: Bancada de Empuxo BRAVO/UNIVAP
+BASE OFICIAL PRESERVADA: ESP32 V0.17.1 R1
+VERSAO ANTERIOR CANDIDATA: V0.17.2-CAL01B-EXP1
+DATA: 2026-11-17
+FINALIDADE: coleta bruta assinada HX711 por USB JSON v2, cancelamento diagnostico
+ALTERACAO DO CODIGO OPERACIONAL VS EXP1: aceitar algarismos ASCII em nomes de comandos USB,
+  exigido pelos nomes autorizados COLETAR_HX711_BRUTO / CANCELAR_COLETA_HX711.
+VALIDACAO: 15/15 testes estaticos; C++17 ArduinoJson 7.4.3 / ASan / UBSan;
+  174/174 cenarios nativos aprovados (141 regressao + 33 CAL01B), sem placa.
+COMPILACAO ESP32: resumo de compilacao fornecido pelo operador na Arduino IDE 2.3.10
+  (DOIT ESP32 DEVKIT V1; 397188 B programa, 63252 B globais), sem log completo;
+  nao repetida neste ambiente.
+AINDA NAO AUTORIZADO PARA GRAVACAO NO ESP32 OU INTEGRACAO PYTHON REAL.
+USB JSON v2, LoRa BT/1, GPIO, LittleFS formato 3 preservados.
+ROLLBACK: R1 ZIP SHA256 0c077d4e5c61982fb58cc73fb96214bb412a03a6369b5f125acaa7f404a4b3af
+MANIFESTO VIGENTE DESTE PACOTE: SHA256_ARQUIVOS_CAL01B.txt
+MANIFESTO SHA256SUMS.txt: HISTORICO DO R1, NAO USAR PARA CONFERIR EXP2.

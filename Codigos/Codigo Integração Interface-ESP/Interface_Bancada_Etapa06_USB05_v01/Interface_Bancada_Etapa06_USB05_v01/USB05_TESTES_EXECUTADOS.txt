@@ -1,0 +1,21 @@
+USB 05 v0.1 | 2026-11-17 | Linux / Python 3.13 | sem ESP32
+
+$ python -m unittest -q test_usb01.py test_usb02.py test_usb03.py test_usb04.py test_usb05.py
+Ran 63 tests — OK (55 anteriores + 8 novos)
+
+$ xvfb-run -a python -m unittest -q test_gui_usb02.py test_gui_usb03.py test_gui_usb04.py test_gui_usb05.py
+Ran 15 tests — OK (12 anteriores + 3 novos)
+
+$ python -m compileall -q .
+Sem erros.
+
+Total: 78/78 testes aprovados. Testes GUI em Xvfb; testes de USB usam porta serial SIMULADA.
+Excel aberto programaticamente com openpyxl e inspecionado: três planilhas, 297 slots sintéticos,
+metadados, gráfico XY nativo com referência às colunas de amostras, lacunas/inválidos explicitados.
+Exemplo sintético também verificado no OOXML: xl/charts/chart1.xml (scatterChart; título;
+refs x='Amostras'!$C$5:$C$301 e y='Amostras'!$D$5:$D$301).
+
+NÃO EXECUTADO: exportação XLSX pela interface em Windows com ESP32 conectado; conferência do
+histórico REAL `778D1746CF2931CC-1.csv` (bytes indisponíveis nesta etapa); testes físicos de
+célula, calibração, disparo, alimentação, corte de energia e restauração física pós-reset.
+Nenhum teste simulado representa medição física ou precisão de força.

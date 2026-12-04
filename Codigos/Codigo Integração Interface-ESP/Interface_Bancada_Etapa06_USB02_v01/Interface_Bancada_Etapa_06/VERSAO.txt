@@ -1,0 +1,7 @@
+Interface Bancada Etapa 06 — Integração USB Etapa 02
+Versão: 06 + USB 02 v0.1 (2026-11-16)
+Base: Interface_Bancada_Etapa06_USB01_v01.zip (SHA-256 1178cc069aab2cfdf1dda0a34adb7ea6ca39cb48d359a229f195c3183dfb34c1)
+Firmware de referência: V0.17.1 R1 — LittleFS interno, inalterado.
+Escopo: USB 01 preservada; CONFIGURAR_CALIBRACAO, CONSULTAR_CALIBRACAO, TARA (evento terminal), STATUS; parser local de perfis JSON duplicados estrito.
+Fora do escopo: aquisição integrada, gráficos reais, histórico físico, exclusões, LoRa receptor e ignição.
+Estado: IMPLEMENTADO e VALIDADO EM SOFTWARE; VALIDAÇÃO FÍSICA da USB 02 PENDENTE.

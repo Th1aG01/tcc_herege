@@ -1,0 +1,995 @@
+--- a/Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino
++++ b/Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino
+@@ -13,7 +13,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
+-const char *VERSAO_FIRMWARE = "0.17.1";
++const char *VERSAO_FIRMWARE = "0.17.2-CAL01B-EXP1";
+ const int VERSAO_PROTOCOLO = 2;
+ 
+ // Pinagem e configuracao de radio preservadas da V0.9 anexada.
+@@ -123,6 +123,22 @@
+   char conclusao[RESPOSTA_MAX] = {};
+ };
+ RegistroUSB registros[HISTORICO_MAX];
++// CAL 01B: somente RAM, operacao cooperativa e um consumidor do HX711.
++const uint8_t COLETA_MIN = 5, COLETA_MAX = 32, COLETA_PADRAO = 12;
++const unsigned long TIMEOUT_COLETA_MS = 8000;
++struct DiagnosticoHX711 {
++  bool ativo = false;
++  uint32_t id = 0;
++  unsigned long inicio = 0;
++  uint8_t solicitadas = 0, recebidas = 0;
++  int32_t bruto[COLETA_MAX] = {};
++  uint32_t tempos[COLETA_MAX] = {};
++  // Caso a fila USB esteja cheia, reter um terminal ate poder enfileira-lo.
++  bool terminalAguardando = false;
++  int8_t indiceTerminal = -1;
++};
++DiagnosticoHX711 coletaHX;
++
+ int registroAtual = -1;
+ uint32_t idAtual = 0, maiorId = 0, idAquisicao = 0, idEnvio = 0;
+ const char *comandoAtual = nullptr;
+@@ -171,6 +187,7 @@
+   if (ensaioAtivo) return aquisicaoIniciada ? "ADQUIRINDO" : "PREPARANDO";
+   if (enviandoGravado) return "ENVIANDO_GRAVADO";
+   if (taraEmAndamento) return "TARANDO";
++  if (coletaHX.ativo) return "COLETANDO_HX711";
+   return "OCIOSO";
+ }
+ 
+@@ -196,6 +213,102 @@
+     strcpy(registros[registroAtual].resposta, texto);
+   }
+   enfileirar(texto, doc["tipo"] == "amostra");
++}
++
++// Um evento terminal enxuto e autocontido, diferente de concluirOperacao()
++// que inclui campos de ensaio/calibracao desnecessarios para o diagnostico.
++void concluirColetaHX(const char *codigo, const char *fase, const char *motivo = nullptr,
++                      uint32_t causadoPor = 0) {
++  const uint32_t solicitacao = coletaHX.id;
++  const uint8_t recebidas = coletaHX.recebidas;
++  const uint8_t solicitadas = coletaHX.solicitadas;
++  const uint32_t duracao = (uint32_t)(millis() - coletaHX.inicio);
++  coletaHX.ativo = false;
++  JsonDocument doc;
++  prepararMensagem(doc, "evento");
++  doc.remove("comando");
++  doc["id"] = solicitacao;
++  doc["codigo"] = codigo;
++  doc["fase"] = fase;
++  doc["origem"] = "HX711";
++  if (causadoPor) doc["causado_por"] = causadoPor;
++  if (motivo) doc["motivo"] = motivo;
++  if (!strcmp(fase, "concluido")) {
++    doc["unidade"] = "contagens";
++    doc["quantidade"] = recebidas;
++    doc["solicitadas"] = solicitadas;
++    doc["duracao_ms"] = duracao;
++    JsonArray valores = doc["leituras_brutas"].to<JsonArray>();
++    JsonArray tempos = doc["tempos_ms"].to<JsonArray>();
++    for (uint8_t i = 0; i < recebidas; ++i) {
++      valores.add(coletaHX.bruto[i]);
++      tempos.add(coletaHX.tempos[i]);
++    }
++  } else {
++    doc["recebidas"] = recebidas;
++    doc["solicitadas"] = solicitadas;
++  }
++  // Nao emitir JSON truncado nem declarar sucesso quando excede a capacidade.
++  if (doc.overflowed() || measureJson(doc) >= RESPOSTA_MAX) {
++    doc.clear();
++    prepararMensagem(doc, "evento");
++    doc.remove("comando");
++    doc["id"] = solicitacao;
++    doc["codigo"] = "COLETA_HX711_FALHOU";
++    doc["fase"] = "falhou";
++    doc["origem"] = "HX711";
++    doc["motivo"] = "JSON_LIMITE";
++    doc["recebidas"] = recebidas;
++    doc["solicitadas"] = solicitadas;
++  }
++  int r = buscarRegistro(solicitacao);
++  if (r >= 0 && !doc.overflowed() && measureJson(doc) < RESPOSTA_MAX) {
++    serializeJson(doc, registros[r].conclusao, sizeof(registros[r].conclusao));
++    // Enquanto o terminal nao entrar na fila, a entrada nao pode ser expulsa.
++    coletaHX.terminalAguardando = !enfileirar(registros[r].conclusao);
++    coletaHX.indiceTerminal = coletaHX.terminalAguardando ? (int8_t)r : -1;
++    registros[r].pendente = coletaHX.terminalAguardando;
++  } else {
++    // Falha estrutural inesperada: nenhum resultado de sucesso e enviado.
++    coletaHX.terminalAguardando = false;
++    coletaHX.indiceTerminal = -1;
++    if (r >= 0) registros[r].pendente = false;
++    enfileirar("{\"protocolo\":2,\"tipo\":\"erro\",\"id\":null,\"codigo\":\"JSON_MEMORIA\"}");
++  }
++}
++
++void enviarTerminalColetaPendente() {
++  if (!coletaHX.terminalAguardando) return;
++  int r = coletaHX.indiceTerminal;
++  if (r < 0 || registros[r].id != coletaHX.id) return;
++  if (espacoTX() < strlen(registros[r].conclusao) + 1) return;
++  if (enfileirar(registros[r].conclusao)) {
++    registros[r].pendente = false;
++    coletaHX.terminalAguardando = false;
++    coletaHX.indiceTerminal = -1;
++  }
++}
++
++void responderAceitacaoColeta() {
++  JsonDocument doc;
++  prepararMensagem(doc, "resposta");
++  doc["ok"] = true;
++  doc["fase"] = "aceito";
++  doc["estado"] = estadoAtual();
++  doc["coleta"]["solicitacao_id"] = coletaHX.id;
++  doc["coleta"]["solicitadas"] = coletaHX.solicitadas;
++  doc["coleta"]["recebidas"] = coletaHX.recebidas;
++  doc["coleta"]["timeout_ms"] = TIMEOUT_COLETA_MS;
++  publicar(doc);
++}
++
++void responderCancelamentoColeta() {
++  JsonDocument doc;
++  prepararMensagem(doc, "resposta");
++  doc["ok"] = true;
++  doc["fase"] = "concluido";
++  doc["estado"] = "OCIOSO";
++  publicar(doc);
+ }
+ 
+ void emitirErro(const char *codigo, const char *origem, const char *descricao, bool falha = false) {
+@@ -323,6 +436,7 @@
+   doc["rx_max_bytes"] = RX_MAX;
+   doc["rx_timeout_ms"] = RX_TIMEOUT_MS;
+   doc["respostas_retidas"] = HISTORICO_MAX;
++  doc["coleta_hx711_bruta_max"] = COLETA_MAX;
+   publicar(doc);
+ }
+ 
+@@ -360,6 +474,12 @@
+   doc["usb"]["maior_id"] = maiorId;
+   adicionarEstadoCatalogo(doc);
+   estadoTransferenciaResumido(doc);
++  if (coletaHX.ativo) {
++    doc["diagnostico_hx711"]["ativo"] = true;
++    doc["diagnostico_hx711"]["solicitacao_id"] = coletaHX.id;
++    doc["diagnostico_hx711"]["recebidas"] = coletaHX.recebidas;
++    doc["diagnostico_hx711"]["solicitadas"] = coletaHX.solicitadas;
++  }
+   publicar(doc);
+ }
+ 
+@@ -368,7 +488,7 @@
+   prepararMensagem(doc, "resposta");
+   doc["ok"] = true;
+   doc["fase"] = "concluido";
+-  doc["comandos"] = "IDENTIFICAR,STATUS,AJUDA,INICIAR,INICIAR_LORA,FINALIZAR,LORA_LIGAR,LORA_DESLIGAR,LORA_ALTERNAR,ENVIAR,CANCELAR,CONFIGURAR_CALIBRACAO,CONSULTAR_CALIBRACAO,TARA,LISTAR_ENSAIOS,CONSULTAR_ENSAIO,LER_AMOSTRAS,EXCLUIR_ENSAIOS,EXCLUIR_TODOS,ESPACO,CONSULTAR_ENVIO";
++  doc["comandos"] = "IDENTIFICAR,STATUS,AJUDA,INICIAR,INICIAR_LORA,FINALIZAR,LORA_LIGAR,LORA_DESLIGAR,LORA_ALTERNAR,ENVIAR,CANCELAR,CONFIGURAR_CALIBRACAO,CONSULTAR_CALIBRACAO,TARA,LISTAR_ENSAIOS,CONSULTAR_ENSAIO,LER_AMOSTRAS,EXCLUIR_ENSAIOS,EXCLUIR_TODOS,ESPACO,CONSULTAR_ENVIO,COLETAR_HX711_BRUTO,CANCELAR_COLETA_HX711";
+   publicar(doc);
+ }
+ 
+@@ -751,6 +871,26 @@
+ 
+ #include "ComandosArmazenamento.h"
+ 
++bool iniciarColetaHX(uint8_t quantidade) {
++  if (coletaHX.ativo || coletaHX.terminalAguardando || ensaioAtivo || taraEmAndamento || enviandoGravado ||
++      loraTransmitindo || operacaoCatalogo.tipo != OperacaoCatalogo::NENHUMA) {
++    emitirErro("COLETA_OCUPADA", "HX711", "Estado ocupado; aguarde as operacoes em andamento.");
++    return false;
++  }
++  if (!hx711Respondendo || millis() - ultimaLeituraHX >= TIMEOUT_HX711_MS) {
++    emitirErro("HX711_INDISPONIVEL", "HX711", "Sensor sem leitura recente; aguarde recuperacao.");
++    return false;
++  }
++  coletaHX.ativo = true;
++  coletaHX.id = idAtual;
++  coletaHX.inicio = millis();
++  coletaHX.solicitadas = quantidade;
++  coletaHX.recebidas = 0;
++  return true;
++}
++
++
++
+ bool textoValido(JsonVariantConst v, size_t maximo) {
+   if (!v.is<const char *>()) return false;
+   JsonString s = v.as<JsonString>();
+@@ -786,6 +926,8 @@
+   if (!strcmp(k,"id") || !strcmp(k,"comando") || !strcmp(k,"tipo") || !strcmp(k,"protocolo") || !strcmp(k,"sessao")) return true;
+   if (!strcmp(comando,"CONSULTAR_ENVIO") || !strcmp(comando,"CANCELAR")) return !strcmp(k,"transferencia_id");
+   if (!strcmp(comando,"CONFIGURAR_CALIBRACAO")) return !strcmp(k,"coeficiente");
++  if (!strcmp(comando,"COLETAR_HX711_BRUTO")) return !strcmp(k,"quantidade");
++  if (!strcmp(comando,"CANCELAR_COLETA_HX711")) return !strcmp(k,"coleta_id");
+   if (!strcmp(comando,"INICIAR") || !strcmp(comando,"INICIAR_LORA"))
+     return !strcmp(k,"nome") || !strcmp(k,"data") || !strcmp(k,"observacoes") || !strcmp(k,"celula_id") || !strcmp(k,"perfil_id");
+   if (!strcmp(comando,"LISTAR_ENSAIOS")) return !strcmp(k,"apos") || !strcmp(k,"limite") || !strcmp(k,"revisao");
+@@ -801,6 +943,17 @@
+   const size_t limites[] = {48,10,128,32,32};
+   for (uint8_t i = 0; i < 5; i++) if (!p[textos[i]].isNull() && !textoValido(p[textos[i]], limites[i])) return false;
+   if (!p["data"].isNull() && !dataValida(p["data"].as<const char *>())) return false;
++  if (!strcmp(comandoAtual,"COLETAR_HX711_BRUTO")) {
++    // Um campo omitido e diferente de JSON null: somente a omissao usa o padrao.
++    for (JsonPairConst campo : p.as<JsonObjectConst>()) {
++      if (!strcmp(campo.key().c_str(),"quantidade") && !campo.value().is<uint32_t>()) return false;
++    }
++    if (!p["quantidade"].isNull() &&
++        (p["quantidade"].as<uint32_t>() < COLETA_MIN ||
++         p["quantidade"].as<uint32_t>() > COLETA_MAX)) return false;
++  }
++  if (!strcmp(comandoAtual,"CANCELAR_COLETA_HX711") &&
++      (!p["coleta_id"].is<uint32_t>() || p["coleta_id"].as<uint32_t>() == 0)) return false;
+   if (!p["transferencia_id"].isNull() && (!textoValido(p["transferencia_id"],31) || !idEnsaioValido(p["transferencia_id"].as<const char *>()))) return false;
+   if (!p["ensaio_id"].isNull() && (!textoValido(p["ensaio_id"],31) || !idEnsaioValido(p["ensaio_id"].as<const char *>()))) return false;
+   if ((!strcmp(comandoAtual,"CONSULTAR_ENSAIO") || !strcmp(comandoAtual,"LER_AMOSTRAS")) && p["ensaio_id"].isNull()) return false;
+@@ -827,7 +980,7 @@
+ }
+ 
+ bool normalizarParametros(const JsonDocument &pedido, char *texto, size_t n) {
+-  const char *chaves[] = {"nome","data","observacoes","celula_id","perfil_id","ensaio_id","ensaio_ids","apos","inicio","limite","revisao","confirmacao","transferencia_id"};
++  const char *chaves[] = {"nome","data","observacoes","celula_id","perfil_id","ensaio_id","ensaio_ids","apos","inicio","limite","revisao","confirmacao","transferencia_id","quantidade","coleta_id"};
+   JsonDocument parametros;
+   parametros.to<JsonObject>();
+   for (const char *k : chaves) if (!pedido[k].isNull()) parametros[k] = pedido[k];
+@@ -1026,6 +1179,28 @@
+   registros[escolhido].coeficiente = coeficiente;
+   strcpy(registros[escolhido].parametros, parametros);
+   bool ok = false, demorada = false;
++  if (coletaHX.ativo && strcmp(comandoAtual,"STATUS") && strcmp(comandoAtual,"IDENTIFICAR") &&
++      strcmp(comandoAtual,"AJUDA") && strcmp(comandoAtual,"CONSULTAR_CALIBRACAO") &&
++      strcmp(comandoAtual,"CANCELAR_COLETA_HX711")) {
++    emitirErro("COLETA_OCUPADA", "HX711", "Durante diagnostico so consultas seguras e cancelamento sao permitidos.");
++    return;
++  }
++  if (!strcmp(comandoAtual, "COLETAR_HX711_BRUTO")) {
++    if (iniciarColetaHX(pedido["quantidade"] | (uint32_t)COLETA_PADRAO)) {
++      registros[registroAtual].pendente = true;
++      responderAceitacaoColeta();
++    }
++    return;
++  }
++  if (!strcmp(comandoAtual, "CANCELAR_COLETA_HX711")) {
++    if (!coletaHX.ativo) { emitirErro("COLETA_INATIVA", "HX711", "Nao ha coleta em andamento."); return; }
++    if (pedido["coleta_id"].as<uint32_t>() != coletaHX.id) {
++      emitirErro("COLETA_ID_DIVERGENTE", "HX711", "Identificador de coleta diferente do ativo."); return;
++    }
++    responderCancelamentoColeta();
++    concluirColetaHX("COLETA_HX711_CANCELADA", "cancelado", nullptr, idAtual);
++    return;
++  }
+   if (!strcmp(comandoAtual, "IDENTIFICAR")) { informarIdentidade(); return; }
+   if (!strcmp(comandoAtual, "STATUS")) { informarEstado(); return; }
+   if (!strcmp(comandoAtual, "AJUDA")) { informarAjuda(); return; }
+@@ -1145,8 +1320,11 @@
+ 
+ void loop() {
+   atenderSaidaUSB();
++  enviarTerminalColetaPendente();
+   ReceberComando();
+   atualizarTara();
++  if (coletaHX.ativo && millis() - coletaHX.inicio >= TIMEOUT_COLETA_MS)
++    concluirColetaHX("COLETA_HX711_FALHOU", "falhou", "COLETA_TIMEOUT");
+   if (loraTransmitindo && millis() - inicioPacoteLoRa >= 5000) {
+     LoRa.idle();
+     loraTransmitindo = false;
+@@ -1160,11 +1338,26 @@
+   digitalWrite(LED_LORA, loraPronto && loraTransmitindo);
+ 
+   if (!taraEmAndamento && celula.is_ready()) {
+-    // get_value ja subtrai OFFSET. Nao usar get_units ou subtrair novamente.
+-    long leitura = (long)celula.get_value();
+-    ultimaLeituraHX = millis();
+-    hx711Respondendo = true;
+-    if (ensaioAtivo) {
++    if (coletaHX.ativo) {
++      // O mesmo ponto do loop consome a conversao, sem segundo leitor HX711.
++      long bruto = celula.read();
++      ultimaLeituraHX = millis();
++      hx711Respondendo = true;
++      if (bruto < -8388608L || bruto > 8388607L) {
++        concluirColetaHX("COLETA_HX711_FALHOU", "falhou", "VALOR_FORA_FAIXA");
++      } else {
++        uint8_t pos = coletaHX.recebidas++;
++        coletaHX.bruto[pos] = (int32_t)bruto;
++        coletaHX.tempos[pos] = (uint32_t)(millis() - coletaHX.inicio);
++        if (coletaHX.recebidas == coletaHX.solicitadas)
++          concluirColetaHX("COLETA_HX711_CONCLUIDA", "concluido");
++      }
++    } else {
++      // get_value ja subtrai OFFSET. Nao usar get_units ou subtrair novamente.
++      long leitura = (long)celula.get_value();
++      ultimaLeituraHX = millis();
++      hx711Respondendo = true;
++      if (ensaioAtivo) {
+       if (!aquisicaoIniciada) inicioEnsaio = millis();
+       payload.tempo_ms = (uint32_t)(millis() - inicioEnsaio);
+       payload.indice = amostrasGravadas + 1;
+@@ -1207,12 +1400,14 @@
+         emitirErro("FLASH_GRAVACAO", "Flash", "Falha ao gravar uma amostra; registro nao sera concluido normalmente.");
+         encerrarEnsaio("FLASH_GRAVACAO");
+       }
++      }
+     }
+   } else if (!taraEmAndamento && hx711Respondendo && millis() - ultimaLeituraHX >= TIMEOUT_HX711_MS) {
+     hx711Respondendo = false;
+     taraPronta = false;
+     emitirErro("HX711_TIMEOUT", "HX711", "Sem novas leituras ha 2000 ms. Confira o sensor e execute TARA sem carga.");
+     if (ensaioAtivo) encerrarEnsaio("HX711_TIMEOUT");
++    if (coletaHX.ativo) concluirColetaHX("COLETA_HX711_FALHOU", "falhou", "HX711_TIMEOUT");
+   }
+ 
+   if (ensaioAtivo && loraPronto && transmitirLoRa && temLeitura && payload.indice != ultimoIndiceLoRa) {
+--- a/validacao_nativa/test_firmware.cpp
++++ b/validacao_nativa/test_firmware.cpp
+@@ -117,9 +117,180 @@
+   // Fixture dos testes de regressao: calibracao valida ja estabelecida.
+   if(test.rfind("cal_",0)!=0&&test!="ar_reboot_ler")calibracaoConfigurada=true;
+ 
+-  if(test=="identidade"){
++  // CAL 01B: os fixtures sintetizam conversoes do ADC; nunca sao medicoes reais.
++  if(test=="hx_5"||test=="hx_12"||test=="hx_32"||test=="hx_padrao") {
++    unsigned n=test=="hx_5"?5:test=="hx_32"?32:12;
++    if(test=="hx_padrao")cmd(1,"COLETAR_HX711_BRUTO");
++    else command(1,"COLETAR_HX711_BRUTO","\"quantidade\":"+std::to_string(n));
++    auto a=last("resposta");
++    CHECK(a["fase"]=="aceito"&&a["coleta"]["solicitadas"]==n&&coletaHX.ativo);
++    CHECK(!ensaioAtivo&&LittleFS.writeOpens==0);
++    for(unsigned i=0;i<n;i++){fakeMillis+=100;celula.value=(long)(-12340+(long)i);loop();}
++    auto d=last("evento");
++    CHECK(d["id"]==1&&d["codigo"]=="COLETA_HX711_CONCLUIDA"&&d["fase"]=="concluido");
++    CHECK(d["leituras_brutas"].as<JsonArray>().size()==n&&d["tempos_ms"].as<JsonArray>().size()==n);
++    for(unsigned i=0;i<n;i++){
++      CHECK(d["leituras_brutas"][i]==-12340+(long)i&&d["tempos_ms"][i]==(i+1)*100);
++    }
++    CHECK(!coletaHX.ativo&&LittleFS.writeOpens==0&&revisaoCatalogo==1);
++  }else if(test=="hx_assinados"||test=="hx_limites_adc") {
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    const long valores[5]={-8388608L,-100L,0L,100L,8388607L};
++    for(long v:valores){celula.value=v;fakeMillis+=70;loop();}
++    auto d=last("evento");CHECK(d["fase"]=="concluido");
++    for(unsigned i=0;i<5;i++)CHECK(d["leituras_brutas"][i]==valores[i]);
++    CHECK(d["leituras_brutas"][0].as<long>()<0&&LittleFS.writeOpens==0);
++  }else if(test=="hx_saturacao") {
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    celula.value=8388608L;loop();
++    auto d=last("evento");CHECK(!coletaHX.ativo&&d["fase"]=="falhou");
++    CHECK(d["motivo"]=="VALOR_FORA_FAIXA"&&d["leituras_brutas"].isNull());
++  }else if(test=="hx_preserva_tara") {
++    int32_t offset=taraReferencia;double coef=payload.fatorCalibracao;
++    bool pronta=taraPronta,configurada=calibracaoConfigurada;
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    for(int i=0;i<5;i++){celula.value=offset-500+i;fakeMillis+=100;loop();}
++    auto d=last("evento");CHECK(d["fase"]=="concluido");
++    CHECK(d["leituras_brutas"][0]==offset-500);
++    CHECK(taraReferencia==offset&&celula.offset==offset);
++    CHECK(payload.fatorCalibracao==coef&&taraPronta==pronta&&calibracaoConfigurada==configurada);
++  }else if(test=="hx_leitura_unica") {
++    celula.remaining=5;
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    for(int i=0;i<5;i++){loop();CHECK(celula.remaining==4-i);}
++    CHECK(!coletaHX.ativo&&celula.remaining==0&&LittleFS.writeOpens==0);
++    loop();CHECK(celula.remaining==0);
++  }else if(test=="hx_rejeita_ensaio") {
++    cmd(1,"INICIAR");CHECK(ensaioAtivo);
++    cmd(2,"COLETAR_HX711_BRUTO");
++    CHECK(!coletaHX.ativo&&count("codigo","COLETA_OCUPADA")==1);
++    cmd(3,"FINALIZAR");
++  }else if(test=="hx_rejeita_tara") {
++    cmd(1,"TARA");CHECK(taraEmAndamento);
++    cmd(2,"COLETAR_HX711_BRUTO");CHECK(!coletaHX.ativo&&count("codigo","COLETA_OCUPADA")==1);
++  }else if(test=="hx_rejeita_radio") {
++    record();cmd(3,"ENVIAR");CHECK(enviandoGravado);
++    cmd(4,"COLETAR_HX711_BRUTO");CHECK(!coletaHX.ativo&&count("codigo","COLETA_OCUPADA")==1);
++  }else if(test=="hx_rejeita_catalogo") {
++    command(1,"LISTAR_ENSAIOS","\"limite\":2");
++    CHECK(operacaoCatalogo.tipo==OperacaoCatalogo::LISTAR);
++    cmd(2,"COLETAR_HX711_BRUTO");CHECK(!coletaHX.ativo&&count("codigo","COLETA_OCUPADA")==1);
++  }else if(test=="hx_rejeita_tx") {
++    loraTransmitindo=true;
++    cmd(1,"COLETAR_HX711_BRUTO");CHECK(!coletaHX.ativo&&count("codigo","COLETA_OCUPADA")==1);
++  }else if(test=="hx_bloqueia_operacoes") {
++    cmd(1,"COLETAR_HX711_BRUTO");CHECK(coletaHX.ativo);
++    cmd(2,"INICIAR");cmd(3,"TARA");config(4,"42.0");cmd(5,"LORA_DESLIGAR");
++    cmd(6,"FINALIZAR");cmd(7,"LISTAR_ENSAIOS");
++    command(8,"ENVIAR","\"ensaio_id\":\"0123456789ABCDEF-1\"");
++    command(9,"EXCLUIR_TODOS","\"confirmacao\":\"EXCLUIR_TODOS\"");
++    CHECK(count("codigo","COLETA_OCUPADA")==8);
++    CHECK(coletaHX.ativo&&!taraEmAndamento&&!ensaioAtivo&&LittleFS.writeOpens==0);
++    CHECK(operacaoCatalogo.tipo==OperacaoCatalogo::NENHUMA);
++  }else if(test=="hx_consultas") {
++    cmd(1,"COLETAR_HX711_BRUTO");
++    cmd(2,"STATUS");auto s=last("resposta");
++    CHECK(s["estado"]=="COLETANDO_HX711"&&s["diagnostico_hx711"]["solicitadas"]==12);
++    cmd(3,"CONSULTAR_CALIBRACAO");cmd(4,"AJUDA");cmd(5,"IDENTIFICAR");
++    CHECK(last("resposta")["coleta_hx711_bruta_max"]==32&&coletaHX.ativo);
++    CHECK(espacoTX()<=TX_MAX);
++  }else if(test=="hx_cancelar") {
++    cmd(1,"COLETAR_HX711_BRUTO");loop();
++    command(2,"CANCELAR_COLETA_HX711","\"coleta_id\":1");
++    CHECK(!coletaHX.ativo&&last("evento")["codigo"]=="COLETA_HX711_CANCELADA");
++    CHECK(last("evento")["fase"]=="cancelado"&&last("evento")["causado_por"]==2);
++    CHECK(last("resposta")["id"]==2&&last("resposta")["fase"]=="concluido");
++    CHECK(LittleFS.writeOpens==0);Serial.output.clear();cmd(1,"COLETAR_HX711_BRUTO");
++    CHECK(last("evento")["fase"]=="cancelado"&&!coletaHX.ativo);
++  }else if(test=="hx_cancelar_errado") {
++    cmd(1,"COLETAR_HX711_BRUTO");
++    command(2,"CANCELAR_COLETA_HX711","\"coleta_id\":10");
++    CHECK(coletaHX.ativo&&count("codigo","COLETA_ID_DIVERGENTE")==1);
++    command(3,"CANCELAR_COLETA_HX711","\"coleta_id\":1");CHECK(!coletaHX.ativo);
++  }else if(test=="hx_cancelar_inativa") {
++    command(1,"CANCELAR_COLETA_HX711","\"coleta_id\":12");
++    CHECK(count("codigo","COLETA_INATIVA")==1);
++  }else if(test=="hx_timeout") {
++    cmd(1,"COLETAR_HX711_BRUTO");fakeMillis+=8000;loop();
++    CHECK(!coletaHX.ativo&&last("evento")["motivo"]=="COLETA_TIMEOUT");
++    CHECK(last("evento")["fase"]=="falhou"&&LittleFS.writeOpens==0);
++  }else if(test=="hx_sensor_timeout") {
++    cmd(1,"COLETAR_HX711_BRUTO");celula.ready=false;fakeMillis+=2100;loop();
++    CHECK(!coletaHX.ativo&&!taraPronta);
++    CHECK(last("evento")["fase"]=="falhou"&&last("evento")["motivo"]=="HX711_TIMEOUT");
++  }else if(test=="hx_sensor_indisponivel") {
++    hx711Respondendo=false;
++    cmd(1,"COLETAR_HX711_BRUTO");CHECK(!coletaHX.ativo&&count("codigo","HX711_INDISPONIVEL")==1);
++  }else if(test=="hx_replay") {
++    celula.remaining=5;command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    for(int i=0;i<5;i++)loop();CHECK(!coletaHX.ativo&&celula.remaining==0);
++    Serial.output.clear();command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    CHECK(last("resposta")["fase"]=="aceito"&&last("evento")["fase"]=="concluido");
++    CHECK(!coletaHX.ativo&&celula.remaining==0);
++  }else if(test=="hx_id_conflito") {
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":12");
++    CHECK(coletaHX.ativo&&count("codigo","ID_CONFLITO")==1);
++  }else if(test=="hx_expirado") {
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    for(int i=0;i<5;i++)loop();
++    for(uint32_t i=2;i<20;i++)cmd(i,"STATUS");
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    CHECK(!coletaHX.ativo&&count("codigo","ID_EXPIRADO")==1);
++  }else if(test=="hx_parametros") {
++    for(std::string q:{"0","4","33","-1","5.5","true","\"12\"","null","4294967296"})
++      command(1,"COLETAR_HX711_BRUTO","\"quantidade\":"+q);
++    CHECK(!coletaHX.ativo&&count("codigo","PARAMETRO_INVALIDO")==9);
++    cmd(2,"COLETAR_HX711_BRUTO");CHECK(coletaHX.ativo);
++    for(std::string q:{"0","-1","1.5","null","\"1\""})
++      command(3,"CANCELAR_COLETA_HX711","\"coleta_id\":"+q);
++    CHECK(coletaHX.ativo&&count("codigo","PARAMETRO_INVALIDO")==14);
++  }else if(test=="hx_sessao") {
++    auto s=request(1,"COLETAR_HX711_BRUTO");s.replace(s.find(sessao),16,"0000000000000000");input(s);
++    CHECK(!coletaHX.ativo&&count("codigo","SESSAO_INVALIDA")==1);
++  }else if(test=="hx_status_tamanho") {
++    cmd(1,"COLETAR_HX711_BRUTO");cmd(2,"STATUS");
++    auto d=last("resposta");CHECK(d["estado"]=="COLETANDO_HX711");
++    for(auto&m:messages())if(m["tipo"]=="resposta"){
++      std::string line;serializeJson(m,line);CHECK(line.size()<RESPOSTA_MAX);
++    }
++  }else if(test=="hx_terminal_tamanho") {
++    fakeMillis=0xFFFFFF00UL;ultimaLeituraHX=fakeMillis;
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":32");
++    for(int i=0;i<32;i++){celula.value=-8388608L;loop();}
++    auto d=last("evento");CHECK(d["fase"]=="concluido"&&d["leituras_brutas"].as<JsonArray>().size()==32);
++    std::string line;serializeJson(d,line);CHECK(line.size()<RESPOSTA_MAX);
++  }else if(test=="hx_fila_bloqueada") {
++    cmd(1,"COLETAR_HX711_BRUTO");
++    Serial.capacidadeTX=0;
++    CHECK(enfileirar(std::string(8000,'X').c_str()));
++    for(int i=0;i<12;i++)loop();
++    CHECK(!coletaHX.ativo&&coletaHX.terminalAguardando);
++    CHECK(registros[buscarRegistro(1)].pendente&&registros[buscarRegistro(1)].conclusao[0]);
++    Serial.capacidadeTX=64;
++    for(int i=0;i<200&&coletaHX.terminalAguardando;i++)loop();
++    CHECK(!coletaHX.terminalAguardando&&!registros[buscarRegistro(1)].pendente);
++  }else if(test=="hx_sem_flash") {
++    memoriaPronta=false;
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    for(int i=0;i<5;i++)loop();
++    CHECK(last("evento")["fase"]=="concluido"&&LittleFS.writeOpens==0);
++  }else if(test=="hx_duas_coletas") {
++    command(1,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    for(int i=0;i<5;i++)loop();
++    command(2,"COLETAR_HX711_BRUTO","\"quantidade\":5");
++    CHECK(coletaHX.ativo&&coletaHX.id==2);
++    for(int i=0;i<5;i++)loop();CHECK(!coletaHX.ativo);
++    CHECK(count("codigo","COLETA_HX711_CONCLUIDA")==2);
++  }else if(test=="hx_erro_parametro_id") {
++    command(1,"CANCELAR_COLETA_HX711","\"coleta_id\":1");
++    CHECK(count("codigo","COLETA_INATIVA")==1);
++    command(1,"CANCELAR_COLETA_HX711","\"coleta_id\":2");
++    CHECK(count("codigo","ID_CONFLITO")==1);
++  }else if(test=="identidade"){
++
+     input(request(0,"IDENTIFICAR",false));auto d=last("resposta");
+-    CHECK(d["firmware"]=="0.17.1"&&d["id"]==0&&d["baud"]==115200);
++    CHECK(d["firmware"]=="0.17.2-CAL01B-EXP1"&&d["id"]==0&&d["baud"]==115200);
+     CHECK(d["sessao"].as<JsonString>().size()==16&&d["dispositivo"]=="ESP32-AABBCCDDEEFF");
+     CHECK(maiorId==0);cmd(1,"STATUS");d=last("resposta");
+     CHECK(d["sensor"]["tara_pronta"]==true&&d["calibracao"]["unidade"]=="kgf");
+--- a/validacao_nativa/run_tests.py
++++ b/validacao_nativa/run_tests.py
+@@ -24,6 +24,9 @@
+ 
+ CASES += ['lr_fragmento_final','lr_reenvio_dados','lr_falha_leitura_dados','lr_ruido_nao_estende_prazo']
+ 
++# CAL 01B: serie sintetica de leituras e fluxos USB sem hardware fisico.
++CASES += ['hx_5', 'hx_12', 'hx_32', 'hx_padrao', 'hx_assinados', 'hx_limites_adc', 'hx_saturacao', 'hx_preserva_tara', 'hx_leitura_unica', 'hx_rejeita_ensaio', 'hx_rejeita_tara', 'hx_rejeita_radio', 'hx_rejeita_catalogo', 'hx_rejeita_tx', 'hx_bloqueia_operacoes', 'hx_consultas', 'hx_cancelar', 'hx_cancelar_errado', 'hx_cancelar_inativa', 'hx_timeout', 'hx_sensor_timeout', 'hx_sensor_indisponivel', 'hx_replay', 'hx_id_conflito', 'hx_expirado', 'hx_parametros', 'hx_sessao', 'hx_status_tamanho', 'hx_terminal_tamanho', 'hx_fila_bloqueada', 'hx_sem_flash', 'hx_duas_coletas', 'hx_erro_parametro_id']
++
+ env = os.environ.copy()
+ disk = tempfile.TemporaryDirectory(prefix="bancada_v017_")
+ env["TESTE_DISCO"] = str(Path(disk.name) / "littlefs.bin")
+--- a/PROTOCOLO_USB.md
++++ b/PROTOCOLO_USB.md
+@@ -141,3 +141,58 @@
+ STATUS inclui `radio.transferencia_id`, `radio.estado_transferencia` e `radio.recebimento_confirmado`. Depois de reconectar sem reset, IDENTIFICAR retorna sessão/maior_id; use CONSULTAR_ENVIO com ID maior. Depois de reset, a transferência em RAM é perdida e não é retomada: estado NENHUMA, arquivos preservados. Consulte catálogo e inicie outro ENVIAR explicitamente. A confirmação remota não é persistida no arquivo da bancada.
+ 
+ Códigos adicionados: TRANSFERENCIA_ID_ESGOTADO, TRANSFERENCIA_NAO_ENCONTRADA, RADIO_OCUPADO, ENVIO_SEM_CONFIRMACAO, ENVIO_PRAZO_TOTAL, LORA_ENVIO. Erros FLASH_LEITURA/FLASH_AMOSTRA_INVALIDA continuam identificando origem Flash. LORA_TX_TIMEOUT desabilita o rádio até reset e encerra o envio com ENVIO_INTERROMPIDO. Não interrompe uma aquisição ao vivo em andamento.
++
++---
++
++## Extensão experimental CAL 01B — captura diagnóstica HX711 (V0.17.2-CAL01B-EXP1)
++
++**Situação:** implementada em ramificação experimental, não homologada; este documento não autoriza regravação ou uso físico. A V0.17.1 R1 não conhece os comandos abaixo. A versão do envelope permanece `protocolo:2`; uma linha JSON é delimitada por LF; USB 115200 baud.
++
++### Capacidade, requisitos e estados
++
++- `IDENTIFICAR` retorna `coleta_hx711_bruta_max:32` como indicador de suporte nesta versão.
++- `COLETAR_HX711_BRUTO` aceita `quantidade` opcional, de 5 a 32 amostras inteiras (12 por omissão). `null`, bool, string, negativo, zero, decimal não inteiro, valor fora dos limites ou campo desconhecido são rejeitados. Não há conversão de unidade: os valores são **contagens brutas assinadas de 24 bits**, intervalo -8388608 a 8388607, sem subtrair offset/tara.
++- Não se exige coeficiente ou tara pronta, mas o HX711 precisa ter registro recente e responder. A coleta somente começa ociosa, sem tara, ensaio, transferência LoRa, TX de rádio, listagem/exclusão em andamento ou outro diagnóstico. Não requer LittleFS disponível.
++- Enquanto ativa, `estado` em `STATUS` é `COLETANDO_HX711` e existe o objeto `diagnostico_hx711` com `ativo:true`, `solicitacao_id`, `recebidas`, `solicitadas`. O objeto é **omitido** se não houver coleta. Permanecem permitidos `STATUS`, `IDENTIFICAR`, `AJUDA`, `CONSULTAR_CALIBRACAO` e `CANCELAR_COLETA_HX711`; comandos incompatíveis retornam `COLETA_OCUPADA`.
++- Apenas a rotina original do `loop()` consome conversões: no modo diagnóstico ela chama `celula.read()` uma vez por conversão em vez de `celula.get_value()`. `TARA` e coleta não são simultâneas. Coeficiente, offset e `taraPronta` não são alterados por coleta/cancelamento normais. O watchdog **preexistente** pode invalidar a tara em falha física do HX711.
++- Máximo local de **8000 ms**, sem `delay()`, sem gravação. Se não houver conversões por 2000 ms, atua a falha existente do sensor. Os tempos relativos correspondem a `millis()` no instante de leitura; não pressupõem 10 ou 80 amostras/s.
++
++### Início
++
++```json
++{"protocolo":2,"tipo":"comando","sessao":"0123456789ABCDEF","id":120,"comando":"COLETAR_HX711_BRUTO","quantidade":5}
++```
++
++Aceitação ilustrativa (ainda **não** é conclusão):
++
++```json
++{"protocolo":2,"tipo":"resposta","sessao":"0123456789ABCDEF","ms":10000,"id":120,"comando":"COLETAR_HX711_BRUTO","ok":true,"fase":"aceito","estado":"COLETANDO_HX711","coleta":{"solicitacao_id":120,"solicitadas":5,"recebidas":0,"timeout_ms":8000}}
++```
++
++Conclusão ilustrativa com valores **sintéticos**, sem criação de ensaio:
++
++```json
++{"protocolo":2,"tipo":"evento","sessao":"0123456789ABCDEF","ms":10403,"id":120,"codigo":"COLETA_HX711_CONCLUIDA","fase":"concluido","origem":"HX711","unidade":"contagens","quantidade":5,"solicitadas":5,"duracao_ms":403,"leituras_brutas":[-102340,-102344,-102341,-102339,-102343],"tempos_ms":[0,100,201,301,403]}
++```
++
++- Dois vetores de comprimentos idênticos e igual a `solicitadas`. `tempos_ms` é tempo relativo, não instante de boot. A GUI deve validar assinatura de sessão/ID, código/fase, cardinalidade, faixa numérica e cronologia antes de aceitar dados. Um evento `aceito` ou parcial **não** constitui série utilizável.
++- Eventos de falha não fornecem vetores parciais. Código `COLETA_HX711_FALHOU`, `fase:"falhou"`, `recebidas`, `solicitadas`, `motivo` em `COLETA_TIMEOUT`, `HX711_TIMEOUT`, `VALOR_FORA_FAIXA` ou `JSON_LIMITE`. O terminal pode ser recuperado por retransmissão **idêntica** do pedido com mesmo ID enquanto retido na memória. Não realizar uma nova coleta automaticamente.
++- Erros síncronos (`tipo:"erro"`, `fase:"rejeitado"`) incluem `PARAMETRO_INVALIDO`, `COLETA_OCUPADA`, `HX711_INDISPONIVEL` e os códigos gerais de sessão/ID. A resposta com `fase:"aceito"` não é um sucesso final.
++
++### Cancelamento
++
++```json
++{"protocolo":2,"tipo":"comando","sessao":"0123456789ABCDEF","id":121,"comando":"CANCELAR_COLETA_HX711","coleta_id":120}
++```
++
++O firmware envia primeiro resposta do cancelamento (`id:121`, `fase:"concluido"`) e depois evento terminal da coleta original (`id:120`, `codigo:"COLETA_HX711_CANCELADA"`, `fase:"cancelado"`, `causado_por:121`). O comando rejeita IDs divergentes (`COLETA_ID_DIVERGENTE`) e ausência de coleta (`COLETA_INATIVA`). Não interfere no `CANCELAR` do LoRa BT/1.
++
++### Deduplicação, filas e queda de USB
++
++Os parâmetros `quantidade` e `coleta_id` entram na normalização já usada no histórico de oito IDs. Mesmo ID e parâmetros: replay da resposta/evento retidos, **sem consumir nova conversão**. Mesmo ID com parâmetros diferentes: `ID_CONFLITO`. ID antigo expulso: `ID_EXPIRADO`. Reinício muda a sessão; resultados da sessão anterior não são válidos.
++
++O terminal usa um **único JSON** e permanece armazenado no registro USB. Se a fila de 8192 bytes estiver lotada, o registro fica protegido e o `loop()` tenta enfileirá-lo novamente quando houver espaço; uma coleta subsequente é bloqueada enquanto esse terminal estiver pendente. Resultado terminal gerado e enfileirado não é sinônimo de dados efetivamente entregues ao computador. O cliente deve manter timeout próprio superior a 8 s, retentar mesmo ID e tratar reinicialização/desconexão de forma explícita.
++
++Limites herdados: RX 512 bytes, resposta até 1535 bytes, TX 8192 bytes, até 64 bytes de entrada/saída por iteração. Estimativa independente em JSON Python para 32 amostras e tempos extremos: **914 bytes**, não substitui `measureJson()` e teste real com ArduinoJson na compilação nativa/ESP32. O firmware checa `overflowed()`/`measureJson()` antes de serializar o terminal.
++
++**Importante:** a coleta não configura calibração, não executa tara e não valida metrologicamente o sensor. Não se devem usar leituras da célula suspeita de 20 kg para declarar calibração física.
+--- a/VERSAO.txt
++++ b/VERSAO.txt
+@@ -1,12 +1,11 @@
+-Firmware: 0.17.1 (R1 - fechamento LittleFS)
+-Base: 0.17 oficial (Checkpoint 06)
+-Mudanca localizada: flush() antes da verificacao de tamanho no encerramento.
+-Protocolos USB v2, LoRa BT/1 e gravacao formato 3 inalterados.
+-Referencia anterior: 0.17
+-Base: 0.16 (Bancada_Empuxo_V0_16_Multiplos_Ensaios.zip)
+-Etapa: transferencia completa de ensaio salvo via LoRa
+-USB: 115200 baud, protocolo JSON por linha 2
+-Amostra USB e LoRa ao vivo: formato 2, kgf
+-Arquivo LittleFS: formato 3, preservado da V0.16
+-Transporte LoRa gravado: BT/1 (binario, ACK e confirmacao final)
+-Somente ESP da bancada; sem interface Python, sem receptor, sem historico.
++VERSAO EXPERIMENTAL: V0.17.2-CAL01B-EXP1
++PROJETO: Bancada de Empuxo BRAVO/UNIVAP
++BASE OFICIAL PRESERVADA: ESP32 V0.17.1 R1
++DATA: 2026-11-17
++FINALIDADE: leitura bruta assinada HX711 por USB JSON v2 e cancelamento exclusivo
++ESTADO: IMPLEMENTADO NO FONTE; 15 CHECKS ESTATICOS APROVADOS;
++        COMPILACAO NATIVA/ESP32 E 174 TESTES NATIVOS PENDENTES
++        POR FALTA DE ARDUINOJSON 7.4.2 E TOOLCHAIN ESP32 NESTE AMBIENTE.
++NAO GRAVAR NO ESP32 SEM APROVACAO DA COORDENACAO.
++USB JSON v2, LoRa BT/1, arquivos LittleFS formato 3 e GPIO inalterados.
++ROLLBACK: R1 ZIP SHA256 0c077d4e5c61982fb58cc73fb96214bb412a03a6369b5f125acaa7f404a4b3af
+--- a/LEIA_ME.md
++++ b/LEIA_ME.md
+@@ -26,3 +26,20 @@
+ **Validação executada:** consulte VALIDACAO.md e os resultados nativos. Compilação completa para ESP32, upload, DIO0/TX_DONE, alcance, recepção e LEDs físicos dependem do hardware. As simulações não substituem essas verificações.
+ 
+ O pacote não contém histórico nem versões anteriores. A pasta validacao_nativa é opcional para você: guarda testes e resultados, não precisa ir para a placa. SHA256SUMS.txt permite conferir integridade dos arquivos; VERSAO.txt identifica esta entrega.
++
++---
++
++## CAL 01B — extensão EXPERIMENTAL (17/11/2026)
++
++**NÃO É FIRMWARE HOMOLOGADO. NÃO ENVIAR PARA A PLACA NESTA ETAPA.**
++
++Esta cópia preserva o R1 e acrescenta **somente** `COLETAR_HX711_BRUTO` e `CANCELAR_COLETA_HX711`. A leitura ocorre em RAM e no ponto único do `loop()`, sem ensaios e sem operações LittleFS. Protocolo detalhado no apêndice CAL 01B de `PROTOCOLO_USB.md`.
++
++- Fonte: `Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino`.
++- Novas validações: 33 cenários nativos no executor existente e 15 verificações estáticas reproduzíveis.
++- Neste ambiente **não** foi possível compilar nativamente o firmware nem executar os 174 cenários C++ por ausência de ArduinoJson 7.4.2. A compilação ESP32 também não foi executada (Arduino CLI/ESP-IDF ausentes). Não interpretar como suíte aprovada.
++- Execução estática: `CAL01B_R1_ZIP=/caminho/R1.zip python3 -m unittest -v validacao_nativa.test_cal01b_static`.
++- Compilação/execução nativa, após instalar ArduinoJson 7.4.2 fora do ZIP: seguir `CAL01B_VALIDACAO_E_EXECUCAO.md`.
++- A linha-base oficial R1 continua separada; roteiro em `CAL01B_ROLLBACK_R1.md`.
++
++Não houve ligação com interface Python real, leitura física ou alteração no dispositivo. O circuito de ignição deve permanecer fisicamente desconectado.
+--- a/COMANDOS_E_TESTES.md
++++ b/COMANDOS_E_TESTES.md
+@@ -145,3 +145,11 @@
+ | Falha ao percorrer diretório | Evento FLASH_LISTAGEM, fase falhou; não declara página/exclusão completa |
+ 
+ O arquivo VALIDACAO.md identifica quais desses cenários foram simulados. Upload, LEDs, flash física, retomada da COM, ruído do sensor e recepção LoRa continuam dependendo de sua bancada.
++
++---
++
++## CAL 01B EXP1 — comandos adicionais (ainda sem validação embarcada)
++
++`COLETAR_HX711_BRUTO` (`quantidade` opcional 5–32, padrão 12) e `CANCELAR_COLETA_HX711` (`coleta_id` obrigatório) são os únicos comandos novos. Ambas as operações exigem sessão USB v2 e ID positivo. Coleta inicia com `fase:aceito`; apenas `COLETA_HX711_CONCLUIDA` com `fase:concluido` entrega contagens brutas para análise. Cancelamento tem resposta própria e evento da solicitação original. Consulte `PROTOCOLO_USB.md`.
++
++Os novos testes (33 cenários `hx_*` adicionados ao executor) foram **escritos mas não puderam ser executados** no ambiente de entrega devido à dependência ArduinoJson 7.4.2 ausente. Os 141 cenários antigos permanecem declarados no executor, mas **não** foram reexecutados com a versão EXP1. 15 testes estáticos Python passaram; nenhum é substituto da regressão C++.
+--- a/VALIDACAO.md
++++ b/VALIDACAO.md
+@@ -78,3 +78,11 @@
+ - https://github.com/sandeepmistry/arduino-LoRa/blob/0.8.0/src/LoRa.h
+ - https://github.com/sandeepmistry/arduino-LoRa/blob/0.8.0/src/LoRa.cpp
+ - https://github.com/bogde/HX711/blob/master/src/HX711.h
++
++---
++
++## REGISTRO CAL 01B EXP1 (17/11/2026) — resultado desta rodada
++
++A seção precedente refere-se **historicamente à R1**, não ao firmware experimental. Nesta rodada foram adicionados 33 cenários `hx_*` ao executor: o total previsto passa de 141 para **174**. A compilação nativa C++ foi tentada, mas **interrompida antes da execução** por `ArduinoJson.h: No such file or directory`. Não houve execução dos 141 cenários legados nem dos 33 novos na EXP1. Arduino CLI e ESP-IDF não estão disponíveis para compilar o alvo ESP32.
++
++Uma suíte **estática separada**, `validacao_nativa/test_cal01b_static.py`, executou **15/15 checks** de escopo, integridade da base, limites e formato ilustrativo, sem simulação da lógica C++. Ver `CAL01B_TESTES_EXECUTADOS.txt` e `CAL01B_VALIDACAO_E_EXECUCAO.md`. O firmware permanece **experimental não validado em execução**.
+--- /dev/null
++++ b/validacao_nativa/test_cal01b_static.py
+@@ -0,0 +1,121 @@
++"""Verificacoes ESTATICAS da extensao: nao substituem execucao C++ nem validacao fisica."""
++import ast
++import hashlib
++import json
++from pathlib import Path
++import re
++import unittest
++import zipfile
++
++ROOT = Path(__file__).resolve().parent.parent
++BASE = Path('/mnt/data/Bancada_Empuxo_V0_17_R1_Correcao_Fechamento_LittleFS(6).zip')
++# Para reproduzir fora deste ambiente: informar caminho do ZIP R1.
++import os
++BASE = Path(os.environ.get('CAL01B_R1_ZIP', str(BASE)))
++INO = (ROOT / 'Bancada_Empuxo_V0_17' / 'Bancada_Empuxo_V0_17.ino').read_text()
++RUNNER = (ROOT / 'validacao_nativa' / 'run_tests.py').read_text()
++NEW = ROOT / 'Bancada_Empuxo_V0_17'
++
++
++def content_original(nome):
++    with zipfile.ZipFile(BASE) as z:
++        return z.read(nome)
++
++
++class EstaticosCAL01B(unittest.TestCase):
++    def test_zip_origem_hash_conferido(self):
++        h = hashlib.sha256(BASE.read_bytes()).hexdigest()
++        self.assertEqual(h, '0c077d4e5c61982fb58cc73fb96214bb412a03a6369b5f125acaa7f404a4b3af')
++
++    def test_cabecalhos_armazenamento_radio_imutaveis(self):
++        for fn in ('Armazenamento.h', 'ComandosArmazenamento.h', 'TransferenciaLoRa.h'):
++            self.assertEqual((NEW / fn).read_bytes(), content_original('Bancada_Empuxo_V0_17/' + fn))
++
++    def test_protocolo_lora_documento_imutavel(self):
++        self.assertEqual((ROOT / 'PROTOCOLO_LORA.md').read_bytes(), content_original('PROTOCOLO_LORA.md'))
++
++    def test_formato_documento_imutavel(self):
++        self.assertEqual((ROOT / 'FORMATO_E_RECUPERACAO.md').read_bytes(), content_original('FORMATO_E_RECUPERACAO.md'))
++
++    def test_versao_experimental_e_protocolo(self):
++        self.assertIn('0.17.2-CAL01B-EXP1', INO)
++        self.assertIn('const int VERSAO_PROTOCOLO = 2;', INO)
++
++    def test_pinos_inalterados(self):
++        antigo = content_original('Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino').decode()
++        for nome in ('PINO_DT','PINO_SCK','LORA_CS','LORA_RST','LORA_DIO0','LED_EXEC','LED_LORA'):
++            p = rf'const int {nome} = \d+;'
++            self.assertEqual(re.findall(p, antigo), re.findall(p, INO))
++
++    def test_comandos_exatamente_os_autorizados(self):
++        self.assertIn('COLETAR_HX711_BRUTO', INO)
++        self.assertIn('CANCELAR_COLETA_HX711', INO)
++        self.assertIn('if (coletaHX.ativo &&', INO)
++
++    def test_quantidade_limites_tempo(self):
++        self.assertIn('COLETA_MIN = 5, COLETA_MAX = 32, COLETA_PADRAO = 12;', INO)
++        self.assertIn('TIMEOUT_COLETA_MS = 8000;', INO)
++        self.assertIn('bruto < -8388608L || bruto > 8388607L', INO)
++
++    def test_apenas_um_ramo_consume_conversao(self):
++        original = content_original('Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino').decode()
++        self.assertEqual(INO.count('celula.read()'), original.count('celula.read()') + 1)
++        self.assertEqual(INO.count('celula.get_value()'), original.count('celula.get_value()'))
++        self.assertIn('if (coletaHX.ativo) {\n      // O mesmo ponto do loop', INO)
++        self.assertIn('} else {\n      // get_value ja subtrai OFFSET.', INO)
++
++    def test_sem_persistencia_nas_novas_rotinas(self):
++        trecho = INO[INO.index('void concluirColetaHX('):INO.index('void emitirErro(')]
++        self.assertNotIn('LittleFS.', trecho)
++        self.assertNotIn('arquivoEnsaio.', trecho)
++        trecho = INO[INO.index('bool iniciarColetaHX('):INO.index('bool textoValido(')]
++        self.assertNotIn('LittleFS.', trecho)
++        self.assertNotIn('celula.set_offset(', trecho)
++
++    def test_retentativa_e_identidade(self):
++        self.assertIn('coletaHX.terminalAguardando', INO)
++        self.assertIn('"quantidade","coleta_id"', INO)
++        self.assertIn('registros[r].conclusao', INO)
++        self.assertIn('ID_CONFLITO', INO)
++
++    def test_captura_nao_emite_amostra_de_ensaio(self):
++        trecho = INO[INO.index('void concluirColetaHX('):INO.index('void emitirErro(')]
++        self.assertNotIn('"amostra"', trecho)
++        self.assertIn('"evento"', trecho)
++
++    def test_limite_json_ilustrativo(self):
++        payload = {'protocolo':2,'tipo':'evento','sessao':'0123456789ABCDEF',
++                   'ms':4294967295,'id':4294967295,
++                   'codigo':'COLETA_HX711_CONCLUIDA','fase':'concluido',
++                   'origem':'HX711','unidade':'contagens',
++                   'quantidade':32,'solicitadas':32,'duracao_ms':4294967295,
++                   'leituras_brutas':[-8388608]*32,
++                   'tempos_ms':[4294967295]*32}
++        b = json.dumps(payload, separators=(',',':')).encode()
++        self.assertLess(len(b), 1536)
++        print('Exemplo JSON Python maximo:', len(b), 'bytes (NAO ArduinoJson)')
++
++    def test_testes_legados_preservados(self):
++        codigo = content_original('validacao_nativa/run_tests.py').decode()
++        def cases(src):
++            arvore = ast.parse(src)
++            out=[]
++            for x in arvore.body:
++                if isinstance(x, ast.Assign) and any(isinstance(y, ast.Name) and y.id=='CASES' for y in x.targets):
++                    out=ast.literal_eval(x.value)
++                elif isinstance(x, ast.AugAssign) and isinstance(x.target, ast.Name) and x.target.id=='CASES':
++                    out += ast.literal_eval(x.value)
++            return out
++        antes, depois = cases(codigo), cases(RUNNER)
++        self.assertEqual(len(antes), 141)
++        self.assertTrue(set(antes).issubset(set(depois)))
++        self.assertEqual(len(depois), 174)
++        self.assertEqual(len(set(depois)), 174)
++
++    def test_protecao_retencao_terminais(self):
++        self.assertIn('registros[r].pendente = coletaHX.terminalAguardando;', INO)
++        self.assertIn('coletaHX.ativo || coletaHX.terminalAguardando', INO)
++        self.assertIn('if (espacoTX() < strlen(registros[r].conclusao) + 1) return;', INO)
++
++if __name__ == '__main__':
++    unittest.main(verbosity=2)
+--- /dev/null
++++ b/CAL01B_RELATORIO_TECNICO.md
+@@ -0,0 +1,78 @@
++# Relatório técnico — CAL 01B | Firmware experimental de leitura bruta HX711
++
++**Projeto:** TCC Bancada de Empuxo — BRAVO/UNIVAP  
++**Data:** 17/11/2026  
++**Status:** código-fonte experimental IMPLEMENTADO, **NÃO VALIDADO EM EXECUÇÃO C++/ESP32**  
++**Versão EXP:** `V0.17.2-CAL01B-EXP1`  
++**Linha-base oficial:** `V0.17.1 R1` — congelada e preservada  
++**Protocolo:** USB/Serial JSON v2 / LoRa BT/1 / LittleFS formato 3
++
++## 1. Autorização e escopo
++
++Implementar, sem gravar na placa nem alterar o firmware oficial, **somente** os comandos `COLETAR_HX711_BRUTO` e `CANCELAR_COLETA_HX711` para capturar até 32 contagens ADC assinadas com tempo relativo, sem ensaio e sem armazenamento persistente. Não foram feitas alterações na GUI Python nem iniciadas funções de motor/ignição.
++
++**Base R1 conferida por SHA-256:** `0c077d4e5c61982fb58cc73fb96214bb412a03a6369b5f125acaa7f404a4b3af`.
++
++## 2. Arquitetura implementada
++
++1. Estado volátil `DiagnosticoHX711` de 32 `int32_t` e 32 `uint32_t`, com ID, início, contadores, campo ativo e indicador de terminal pendente (aprox. 256 bytes para os dados, além do estado).
++2. `COLETAR_HX711_BRUTO`: quantidade **5–32**, padrão **12**, validação numérica e de identidade, sensor recente e condições seguras. Resposta compacta `fase:"aceito"` com estado `COLETANDO_HX711`, sem confundir aceite e término.
++3. No ponto existente do `loop()`, quando o HX711 indica `is_ready()`, **uma única conversão** é consumida: `celula.read()` no modo diagnóstico, `celula.get_value()` no modo original. Não foram criados laços bloqueantes, novas tarefas ou leitores concorrentes.
++4. Contagens verificadas no intervalo **[-8388608, +8388607]**, sem compensar tara nem alterar coeficiente; duração máxima local **8000 ms**. O watchdog existente de falta de HX711 em **2000 ms** permanece ativo, inclusive sua invalidação de tara quando ocorre falha física.
++5. Evento terminal autocontido e limitado, com arrays `leituras_brutas`/`tempos_ms`, código `COLETA_HX711_CONCLUIDA` e fase concluída; cancelamento/falha não entregam série parcial válida.
++6. `CANCELAR_COLETA_HX711`: exige `coleta_id` original, responde ao ID próprio e emite terminal cancelado pelo ID original. Não modifica `CANCELAR` do rádio.
++7. Nova coleta bloqueada enquanto houver terminal sem espaço para entrada na fila USB; terminal fica no cache de oito operações e pode ser reenviado com o **mesmo ID/parâmetros**, sem nova coleta. `quantidade` e `coleta_id` foram inseridos na normalização para evitar colisões semânticas.
++8. `STATUS` expõe informações compactas apenas durante o diagnóstico; `IDENTIFICAR` expõe a capacidade 32; `AJUDA` inclui dois novos comandos. Protocolos, GPIO, armazenamento e LoRa existentes não foram modificados.
++
++## 3. Arquivos modificados
++
++| Arquivo | Natureza |
++|---|---|
++| `Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino` | Apenas extensão USB/HX711, versão e guardas; nenhuma refatoração estrutural |
++| `validacao_nativa/test_firmware.cpp` | Ajuste do teste de versão + 33 cenários de coleta sintética |
++| `validacao_nativa/run_tests.py` | Adição de 33 casos ao executor histórico de 141 |
++| `PROTOCOLO_USB.md` | Apêndice com contrato, erros, operação e reconciliação |
++| `VERSAO.txt`, `LEIA_ME.md`, `COMANDOS_E_TESTES.md`, `VALIDACAO.md` | Identificação experimental, instruções e limitações |
++
++**Arquivos de código preservados byte a byte:** `Armazenamento.h`, `ComandosArmazenamento.h`, `TransferenciaLoRa.h`. Sem alteração em `PROTOCOLO_LORA.md` ou `FORMATO_E_RECUPERACAO.md`.
++
++**Adicionados:** `validacao_nativa/test_cal01b_static.py`, este relatório, `CAL01B_VALIDACAO_E_EXECUCAO.md`, `CAL01B_ROLLBACK_R1.md`, registro de testes, diff e novo manifesto SHA-256.
++
++## 4. Testes efetivamente executados nesta rodada
++
++| Verificação | Resultado REAL |
++|---|---|
++| SHA-256 do ZIP R1 | Conforme o hash congelado |
++| Suíte estática Python (`test_cal01b_static.py`) | **15/15 aprovados** |
++| Simulação independente do tamanho do evento de 32 pares com Python `json.dumps` | **914 bytes** no exemplo extremo (NÃO ArduinoJson embarcado) |
++| `python -m py_compile validacao_nativa/run_tests.py` | OK |
++| Compilação nativa C++ com g++ + ASan/UBSan | **BLOQUEADA**: `ArduinoJson.h: No such file or directory` |
++| Execução dos 141 testes nativos históricos com EXP1 | **NÃO EXECUTADA**: compilação bloqueada |
++| Execução dos 33 testes nativos novos com EXP1 | **NÃO EXECUTADA**: compilação bloqueada |
++| Compilação ESP32 Arduino Core/ESP-IDF | **NÃO EXECUTADA**: toolchain indisponível |
++| Gravação/ensaio físico/integração Python | **NÃO REALIZADA** por restrição expressa |
++
++Os testes estáticos verificam hashes, escopo da alteração, igualdade dos módulos críticos, pinagem, pontos de leitura e guardas escritos; **não executam** o firmware nem podem provar ausência de condições de corrida, overflow, temporização física ou regressões funcionais.
++
++Os resultados históricos `*.jsonl`, `resultados.json` e `VALIDACAO.md` oriundos do R1 **não** demonstram execução da versão EXP1. São preservados apenas para rastreabilidade histórica.
++
++## 5. Riscos e limitações conhecidos
++
++- **P1 — Testes C++ não executados:** o código precisa de ArduinoJson 7.4.2 para validação de sintaxe/API, testes nativos e medição real de mensagens. Não autorizar flash/integração Python antes de 174 testes e compilação-alvo.
++- **P1 — Tamanho real de `STATUS` e terminal:** medição de 914 bytes refere-se a um exemplo codificado por Python, não a execução da biblioteca embarcada. Necessário testar casos extremos na versão compilada.
++- **P1 — Backpressure/reconexão:** o cache de oito operações e a fila serial são finitos. Retenção de terminal e replay foram implementados no código, mas ainda não validados em execução. Uma reinicialização elimina os dados RAM e muda a sessão.
++- **P2 — Tempo e estabilidade:** 8000 ms e 2000 ms são limites lógicos; a cadência física, ruído, saturação e estabilidade não foram medidos. Nenhum resultado de calibração é automaticamente válido.
++- **P2 — Fault-path HX711:** a falha física continua podendo invalidar a tara, conforme comportamento legado. A coleta normal ou cancelada não altera tara/coefficient.
++- **P2 — Risco de perda histórica em upload:** qualquer gravação futura exige confirmação do método que não apague LittleFS, mesmo que o firmware em si não faça escrita durante diagnóstico.
++- **P2 — Integração Python posterior:** não implementada e não autorizada nesta rodada; perfis sintéticos CAL 01 continuam bloqueados para uso operacional.
++
++## 6. Classificação de conclusão e recomendação
++
++- **IMPLEMENTADO (código-fonte):** dois comandos, estado temporário, leitura cooperativa, resposta/evento, erros, ID/cache, rejeições, cancelamento e documentação.
++- **VALIDADO ESTATICAMENTE:** 15/15 verificações, integridade da base, comparações dos módulos imutáveis e estimativa independente JSON.
++- **VALIDADO EM EXECUÇÃO NATIVA:** **NÃO**, pendente ArduinoJson 7.4.2.
++- **VALIDADO EM TOOLCHAIN ESP32:** **NÃO**.
++- **VALIDADO FISICAMENTE:** **NÃO**.
++- **PENDENTE:** compilar, corrigir eventuais erros, executar 174 cenários nativos, compilação ESP32 e revisão de segurança antes de solicitar autorização de upload; só depois integração Python real.
++
++**Recomendação para a coordenação:** receber este ZIP como **candidato experimental de implementação**, com ressalva impeditiva de validação funcional. **Não aprovar gravação no ESP32 nem integração Python com base somente nesta entrega.** Preservar V0.17.1 R1 como firmware oficial para rollback.
+--- /dev/null
++++ b/CAL01B_VALIDACAO_E_EXECUCAO.md
+@@ -0,0 +1,49 @@
++# CAL 01B — reprodução de testes, critérios de aceite e validação física FUTURA
++
++## Condição desta entrega
++
++Código C++ modificado, **não compilado/validado em execução nesta rodada**. 15/15 verificações estáticas aprovadas. 141 cenários de regressão e 33 novos foram preparados, total 174, ainda não executados com EXP1. A compilação nativa falhou por dependência ausente; toolchain ESP32 indisponível.
++
++## 1. Reproduzir em computador sem conectar ESP32
++
++Requisitos: Python 3, `g++` C++17, ArduinoJson **7.4.2** (biblioteca real). Não incluir `ArduinoJson` dentro do código da aplicação; usar instalação separada.
++
++Na pasta extraída:
++
++```bash
++# Verificações estáticas, com ZIP oficial R1 acessível
++CAL01B_R1_ZIP=/caminho/Bancada_Empuxo_V0_17_R1.zip python3 -m unittest -v validacao_nativa.test_cal01b_static
++
++# Compilação nativa com sanitizadores
++# Substitua /caminho/ArduinoJson-7.4.2/src pelo local da biblioteca REAL
++
++g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
++  -fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie \
++  -Ivalidacao_nativa/mocks -I/caminho/ArduinoJson-7.4.2/src \
++  validacao_nativa/test_firmware.cpp -o validacao_nativa/test_firmware
++
++python3 validacao_nativa/run_tests.py
++```
++
++Rejeitar aceite se qualquer cenário falhar. O executor grava `resultados.json` e `*.jsonl`; diferenciar esses **novos** arquivos gerados dos históricos originários do ZIP R1. Não aceitar 141/141 históricos como regressão da EXP1. Fazer análise de firmware por compilação com a toolchain ESP32 nas mesmas bibliotecas da R1; confirmar tamanho de programa/RAM e `measureJson()` nos casos extremos.
++
++## 2. Critérios para a coordenação aceitar a etapa de software
++
++1. Compilação nativa C++17 sem erro, sanitizadores sem falha, **174/174 cenários** passando ou ajuste documentado após análise.
++2. Compilação ESP32 Arduino Core + bibliotecas R1 sem alteração de GPIO, rádio, partições ou armazenamento.
++3. Verificar bytes do JSON `STATUS` no pior cenário e eventos com 32 pares extremos abaixo dos 1536 bytes. Verificar fila de 8192 bytes e cache de oito pedidos, inclusive desligamento de USB e `availableForWrite()=0`.
++4. Confirmar retorno e rejeições para 5, 12, 32, valor assinado e extremos; `TARA`/coeficiente inalterados; nenhum segundo `read()` no mesmo ciclo.
++5. Confirmar ausência de abertura, escrita, remoção, formatação de LittleFS e manutenção dos dados históricos.
++6. Validar comportamento ao transmitir LoRa, listar/excluir catálogo, executar ensaio, cancelar, repetir ID, usar sessão inválida e sofrer timeout/reset.
++7. Executar teste de carga de RAM/heap e tempos reais após autorização formal específica de gravação/ensaios.
++
++## 3. Roteiro físico futuro — SOMENTE depois de nova autorização
++
++1. Manter motor/ignição fisicamente desconectados. Não usar a célula de 20 kg suspeita.
++2. Guardar captura de versão e inventário dos ensaios LittleFS do ESP32, verificar que existe backup dos registros e da R1. Conferir hash do ZIP R1.
++3. Após liberação expressa da coordenação, gravar EXP1 e validar primeiro `IDENTIFICAR`/`STATUS` e passagem de sessão/ID **sem iniciar aquisição**.
++4. Com HX711 e célula/simulador confiáveis, realizar coleta limitada, conferir ausência de novos ensaios ou alteração nos arquivos existentes, observar tempo entre amostras e verificar tara/coefficient antes/depois.
++5. Testar comunicação intermitente, sensor desconectado, cancelamento e retomada sem aplicação automática de perfil.
++6. Somente após liberação de integração Python, implementar e validar a fonte USB real, depois calibrar com carga de referência apropriada. Não confundir captura com validação metrológica.
++
++**Nenhum desses testes físicos ou integração Python foi executado na CAL 01B EXP1.**
+--- /dev/null
++++ b/CAL01B_ROLLBACK_R1.md
+@@ -0,0 +1,14 @@
++# CAL 01B — preservar e restaurar firmware oficial R1
++
++**Firmware oficial e de rollback:** `Bancada_Empuxo_V0_17_R1_Correcao_Fechamento_LittleFS(6).zip`.
++
++**SHA-256 conferido:** `0c077d4e5c61982fb58cc73fb96214bb412a03a6369b5f125acaa7f404a4b3af`.
++
++1. Guardar o ZIP R1 em pasta separada do ZIP experimental. Verificar sua integridade antes de qualquer operação; no Windows: `Get-FileHash -Algorithm SHA256 "arquivo.zip"` (PowerShell) ou `certutil -hashfile "arquivo.zip" SHA256`.
++2. Recomenda-se fixar o commit Git oficial correspondente e, se apropriado, criar tag de referência `esp32-v0.17.1-r1` sem sobrescrever tags existentes. Criar branch experimental separado para EXP1.
++3. **Não efetuar upload nesta etapa.** O dispositivo atual deve continuar executando R1.
++4. Se futuramente a coordenação aprovar um teste EXP1 na placa e for necessário restaurar: interromper operações e garantir motor/ignição desconectados; abrir o projeto R1 a partir do ZIP íntegro; selecionar o modelo ESP32/porta/configuração de partições e bibliotecas previamente validados da R1; compilar e regravar o firmware R1 seguindo o procedimento operacional usual.
++5. **Não selecionar opções de erase-all, apagar/formatar LittleFS ou alterar esquema de partições.** Um rollback de aplicativo não é garantia de preservação de dados se a ferramenta regravar partições; fazer backup e conferir configurações antes.
++6. Após restauração autorizada, verificar `IDENTIFICAR.firmware=="0.17.1"`, `STATUS`, integridade do catálogo e ensaios já existentes. O R1 não responde aos comandos experimentais. Documentar a sessão e os resultados.
++
++Nenhum procedimento de gravação, restauração ou ensaio físico foi executado nesta entrega.
+--- /dev/null
++++ b/CAL01B_TESTES_EXECUTADOS.txt
+@@ -0,0 +1,57 @@
++CAL 01B — execução efetiva em 17/11/2026
++Ambiente: Linux, Python 3, g++ disponível; sem ArduinoJson e sem toolchain ESP32.
++
++1) python3 -m unittest -v validacao_nativa.test_cal01b_static
++Resultado: 15/15 APROVADOS. Testes ESTÁTICOS; não executam C++.
++
++2) python3 -m py_compile validacao_nativa/run_tests.py
++Resultado: OK (sintaxe do executor Python).
++
++3) g++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie -Ivalidacao_nativa/mocks validacao_nativa/test_firmware.cpp -o validacao_nativa/test_firmware
++Resultado: FALHA DE AMBIENTE, sem compilação: ArduinoJson.h ausente.
++
++4) python3 validacao_nativa/run_tests.py
++NÃO EXECUTADO, pois test_firmware não foi compilado. Nenhum dos 141+33 cenários foi reexecutado na EXP1.
++
++5) arduino-cli / idf.py
++NÃO DISPONÍVEL, compilação para ESP32 não realizada.
++
++6) Sem gravação na placa, HX711 real, massa de referência, ignição ou integração Python.
++
++A seguir são reproduzidas as saídas reais das verificações 1, 3 e 5.
++
++=== RESULTADO SUITE ESTATICA ===
++test_apenas_um_ramo_consume_conversao (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_apenas_um_ramo_consume_conversao) ... ok
++test_cabecalhos_armazenamento_radio_imutaveis (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_cabecalhos_armazenamento_radio_imutaveis) ... ok
++test_captura_nao_emite_amostra_de_ensaio (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_captura_nao_emite_amostra_de_ensaio) ... ok
++test_comandos_exatamente_os_autorizados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_comandos_exatamente_os_autorizados) ... ok
++test_formato_documento_imutavel (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_formato_documento_imutavel) ... ok
++test_limite_json_ilustrativo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_limite_json_ilustrativo) ... ok
++test_pinos_inalterados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_pinos_inalterados) ... ok
++test_protecao_retencao_terminais (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_protecao_retencao_terminais) ... ok
++test_protocolo_lora_documento_imutavel (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_protocolo_lora_documento_imutavel) ... ok
++test_quantidade_limites_tempo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_quantidade_limites_tempo) ... ok
++test_retentativa_e_identidade (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_retentativa_e_identidade) ... ok
++test_sem_persistencia_nas_novas_rotinas (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_sem_persistencia_nas_novas_rotinas) ... ok
++test_testes_legados_preservados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_testes_legados_preservados) ... ok
++test_versao_experimental_e_protocolo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_versao_experimental_e_protocolo) ... ok
++test_zip_origem_hash_conferido (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_zip_origem_hash_conferido) ... ok
++
++----------------------------------------------------------------------
++Ran 15 tests in 0.008s
++
++OK
++Exemplo JSON Python maximo: 914 bytes (NAO ArduinoJson)
++SUITE ESTATICA EXIT=0
++
++=== TENTATIVA COMPILACAO NATIVA ===
++In file included from validacao_nativa/test_firmware.cpp:6:
++validacao_nativa/../Bancada_Empuxo_V0_17/Bancada_Empuxo_V0_17.ino:10:10: fatal error: ArduinoJson.h: No such file or directory
++   10 | #include <ArduinoJson.h> // ArduinoJson 7.x
++      |          ^~~~~~~~~~~~~~~
++compilation terminated.
++COMPILACAO NATIVA EXIT=1
++
++=== DISPONIBILIDADE TOOLCHAIN ESP32 ===
++arduino-cli EXIT=1
++idf.py EXIT=1

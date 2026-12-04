@@ -1,0 +1,829 @@
+--- USB02/comunicacao_usb.py
++++ USB03/comunicacao_usb.py
+@@ -1,8 +1,8 @@
+-"""USB 01/02: transporte JSON v2 do ESP32, sem dependência do Tkinter.
++"""USB 01/02/03: transporte JSON v2 do ESP32, sem dependência do Tkinter.
+ 
+ Somente o worker acessa a porta serial. A interface apenas envia intenções e
+ consome notificações da fila `eventos`; jamais executa I/O serial na thread GUI.
+-USB 02 acrescenta calibração/tara sem habilitar aquisição ou ignição.
++USB 03 acrescenta aquisição ao vivo sem habilitar ignição ou exclusões.
+ """
+ 
+ import json
+@@ -11,6 +11,8 @@
+ import re
+ import threading
+ from time import monotonic
++
++from aquisicao_usb import validar_metadados, dados_ensaio, validar_encerramento
+ 
+ 
+ BAUD = 115200
+@@ -91,6 +93,22 @@
+     return None
+ 
+ 
++def permitir_inicio(status):
++    """Bloqueia início inseguro localmente; firmware mantém decisão final."""
++    motivo = permitir_operacao(status, "INICIAR")
++    if motivo:
++        return motivo
++    if status.get("calibracao", {}).get("pronta_para_uso") is not True:
++        return "Configure coeficiente e realize TARA antes de iniciar"
++    if status.get("sensor", {}).get("respondendo") is not True:
++        return "HX711 não responde"
++    if status.get("armazenamento", {}).get("pronto") is not True:
++        return "LittleFS não está pronto"
++    if status.get("radio", {}).get("envio_gravado") is True or status.get("catalogo", {}).get("ocupado") is True:
++        return "ESP32 ocupado com transferência ou catálogo"
++    return None
++
++
+ def listar_portas():
+     """Retorna (nome, descrição) das portas reconhecidas; não abre nenhuma."""
+     try:
+@@ -118,6 +136,7 @@
+         self._identificacao_enviada = 0.0
+         self._pedido = None
+         self._ultimo_status = None
++        self._ensaio = None  # ID de início, ID persistente e estado; nunca presume interrupção USB
+         self._reconciliar = None
+         self._ultima_consulta = 0.0
+         self._buffer = bytearray()
+@@ -142,6 +161,12 @@
+ 
+     def executar_tara(self):
+         self._acoes.put(("tara", None))
++
++    def iniciar_ensaio(self, metadados):
++        self._acoes.put(("iniciar_ensaio", validar_metadados(metadados)))
++
++    def finalizar_ensaio(self):
++        self._acoes.put(("finalizar_ensaio", None))
+ 
+     def desconectar(self):
+         self._acoes.put(("desconectar", None))
+@@ -184,6 +209,7 @@
+         self._maior_id = 0
+         self._pedido = None
+         self._ultimo_status = None
++        self._ensaio = None
+         self._reconciliar = None
+         self._identificacao_iniciada = monotonic()
+         self._identificacao_enviada = 0.0
+@@ -192,6 +218,9 @@
+ 
+     def _fechar(self, motivo=None):
+         serial_atual, self._serial = self._serial, None
++        if self._ensaio and self._ensaio.get("estado") not in ("encerrado", "rejeitado"):
++            self._publicar("ensaio_incerto", motivo=motivo or "Porta fechada; ensaio pode continuar no ESP32")
++        self._ensaio = None
+         porta = self._porta
+         self._porta = None
+         self._fase = "fechado"
+@@ -250,7 +279,17 @@
+             self._publicar("operacao_bloqueada", comando=comando,
+                            motivo="USB ainda não está pronto ou há consulta/operação pendente")
+             return
+-        if comando != "CONSULTAR_CALIBRACAO":
++        if comando == "FINALIZAR":
++            if not self._ensaio or self._ensaio.get("estado") != "ativo":
++                self._publicar("operacao_bloqueada", comando=comando, motivo="Aguarde confirmação de aquisição ativa")
++                return
++            motivo = None
++        elif comando == "INICIAR":
++            if self._ensaio and self._ensaio.get("estado") not in ("encerrado", "rejeitado"):
++                self._publicar("operacao_bloqueada", comando=comando, motivo="Há ensaio pendente/ativo; consulte STATUS")
++                return
++            motivo = permitir_inicio(self._ultimo_status)
++        elif comando != "CONSULTAR_CALIBRACAO":
+             motivo = permitir_operacao(self._ultimo_status, comando)
+             if motivo:
+                 self._publicar("operacao_bloqueada", comando=comando, motivo=motivo)
+@@ -263,6 +302,8 @@
+         self._pedido = {"conteudo": pedido, "id": self._maior_id, "comando": comando,
+                         "tentativas": 1, "expira": monotonic() + TIMEOUT_OPERACAO,
+                         "inicial": False, "aceito": False}
++        if comando == "INICIAR":
++            self._ensaio = {"id_inicio": self._maior_id, "ensaio_id": None, "estado": "solicitado"}
+         self._enviar(pedido)
+         self._publicar("operacao_iniciada", comando=comando, id=self._maior_id)
+ 
+@@ -288,6 +329,9 @@
+         self._ultimo_status = None
+         self._sessao = None
+         self._identidade = None
++        if self._ensaio and self._ensaio.get("estado") != "encerrado":
++            self._publicar("ensaio_incerto", motivo=motivo)
++        self._ensaio = None
+         self._buffer.clear()
+         self._identificacao_iniciada = monotonic()
+         self._enviar_identificar()
+@@ -323,9 +367,11 @@
+ 
+         if self._fase not in ("status_inicial", "pronto"):
+             return
+-        # Amostras espontâneas do contrato v2 NÃO possuem campo sessao.
+-        # USB 01 ignora-as, sem induzir identificação falsa por sessão ausente.
++        # Amostra espontânea não possui sessão; associar estritamente ao ensaio confirmado.
+         if tipo == "amostra":
++            if (self._ensaio and self._ensaio.get("estado") == "ativo"
++                    and msg.get("ensaio_id") == self._ensaio.get("ensaio_id")):
++                self._publicar("amostra_usb", mensagem=msg)
+             return
+         if tipo == "erro":
+             codigo = str(msg.get("codigo", "ERRO_DESCONHECIDO"))
+@@ -342,6 +388,8 @@
+                 if self._pedido["comando"] == "STATUS":
+                     self._pedido = None
+                 else:
++                    if self._pedido["comando"] == "INICIAR":
++                        self._ensaio = None
+                     self._finalizar_operacao("rejeitado", f"{codigo}: {descricao}")
+             return
+         if msg.get("sessao") != self._sessao:
+@@ -349,6 +397,23 @@
+             return
+         if tipo == "evento":
+             self._publicar("evento_esp", mensagem=msg)
++            if self._ensaio and type(msg.get("id")) is int and msg["id"] == self._ensaio["id_inicio"]:
++                resumo = msg.get("ensaio")
++                if (msg.get("codigo") == "AQUISICAO_INICIADA" and msg.get("fase") == "iniciado"
++                        and isinstance(resumo, dict) and isinstance(resumo.get("id"), str)
++                        and resumo.get("solicitacao_id") == self._ensaio["id_inicio"]):
++                    self._ensaio.update(ensaio_id=resumo["id"], estado="ativo")
++                    self._publicar("ensaio_iniciado", ensaio=resumo, origem="evento")
++                elif (msg.get("codigo") == "ENSAIO_ENCERRADO"
++                        and msg.get("fase") in ("concluido", "falhou")
++                        and isinstance(resumo, dict) and resumo.get("solicitacao_id") == self._ensaio["id_inicio"]
++                        and (not self._ensaio.get("ensaio_id") or resumo.get("id") == self._ensaio["ensaio_id"])):
++                    self._ensaio.update(ensaio_id=resumo.get("id"), estado="encerrado")
++                    sucesso, detalhe = validar_encerramento(resumo)
++                    self._publicar("ensaio_encerrado", ensaio=resumo, sucesso=sucesso,
++                                   detalhe=detalhe, origem="evento")
++                    self._ultima_consulta = 0  # conferir fechamento por STATUS
++
+             if (self._pedido is not None and self._pedido["comando"] == "TARA"
+                     and type(msg.get("id")) is int and msg["id"] == self._pedido["id"]
+                     and msg.get("codigo") in ("TARA_CONCLUIDA", "TARA_FALHOU")
+@@ -374,14 +439,34 @@
+             self._ultimo_status = msg
+             self._ultima_consulta = monotonic()
+             self._publicar("status", status=msg, identidade=self._identidade, porta=self._porta)
++            self._sincronizar_ensaio(msg)
+             if self._reconciliar is not None:
+                 self._publicar("operacao_reconciliada", **self._reconciliar, status=msg)
+                 self._reconciliar = None
+             return
+         if msg.get("ok") is not True:
++            if comando == "INICIAR":
++                self._ensaio = None
+             self._finalizar_operacao("rejeitado", "Resposta não confirmou o comando")
+             return
+         fase = msg.get("fase")
++        if comando == "INICIAR":
++            if fase == "aceito":
++                resumo = msg.get("ensaio")
++                if not isinstance(resumo, dict) or not isinstance(resumo.get("id"), str) or resumo.get("solicitacao_id") != pedido["id"]:
++                    self._pedido = None
++                    self._publicar("ensaio_incerto", motivo="INICIAR aceito sem identificação consistente; consultar STATUS")
++                else:
++                    self._ensaio["ensaio_id"] = resumo["id"]
++                    if self._ensaio["estado"] != "ativo":
++                        self._ensaio["estado"] = "preparando"
++                    self._pedido = None  # mantém ID original no contexto, libera FINALIZAR posterior
++                    self._publicar("inicio_aceito", ensaio=resumo)
++                self._ultima_consulta = 0
++            else:
++                self._ensaio = None
++                self._finalizar_operacao("falhou", f"Fase inesperada para INICIAR: {fase}")
++            return
+         if comando == "TARA":
+             if fase == "aceito":
+                 pedido["aceito"] = True
+@@ -399,6 +484,33 @@
+                 return
+             self._publicar("calibracao_consultada", calibracao=msg["calibracao"], tara=msg["tara"])
+         self._finalizar_operacao("concluido")
++
++    def _sincronizar_ensaio(self, status):
++        retrato = dados_ensaio(status)
++        if retrato is None:
++            return
++        estado, resumo = retrato
++        if self._ensaio and self._ensaio.get("ensaio_id") not in (None, resumo["id"]):
++            if self._ensaio["estado"] in ("ativo", "preparando", "solicitado"):
++                self._publicar("ensaio_incerto", motivo="STATUS reportou outro ensaio; recuperação manual necessária")
++            self._ensaio = None
++        if self._ensaio is None and estado in ("ativo", "preparando"):
++            self._ensaio = {"id_inicio": resumo.get("solicitacao_id"), "ensaio_id": resumo["id"], "estado": "desconhecido"}
++        if self._ensaio is None:
++            return
++        if self._ensaio.get("id_inicio") != resumo.get("solicitacao_id"):
++            return
++        anterior = self._ensaio["estado"]
++        if estado == "ativo" and anterior != "ativo":
++            self._ensaio["estado"] = "ativo"
++            self._publicar("ensaio_iniciado", ensaio=resumo, origem="STATUS")
++        elif estado == "preparando" and anterior != "preparando":
++            self._ensaio["estado"] = "preparando"
++            self._publicar("ensaio_preparando", ensaio=resumo)
++        elif estado == "encerrado" and anterior != "encerrado":
++            self._ensaio["estado"] = "encerrado"
++            sucesso, detalhe = validar_encerramento(resumo)
++            self._publicar("ensaio_encerrado", ensaio=resumo, sucesso=sucesso, detalhe=detalhe, origem="STATUS")
+ 
+     def _receber(self, bloco):
+         agora = monotonic()
+@@ -435,6 +547,8 @@
+             if pedido["tentativas"] >= tentativas:
+                 if comando == "STATUS":
+                     raise FalhaUSB("Sem resposta ao STATUS (timeout após retransmissões idênticas)")
++                if comando == "INICIAR":
++                    self._publicar("ensaio_incerto", motivo="Timeout de INICIAR; aguardando STATUS, sem presumir falha")
+                 self._finalizar_operacao("timeout", f"Sem confirmação de {comando}; estado incerto, consultando STATUS")
+             else:
+                 # Retransmissão idêntica, preservando idempotência do firmware.
+@@ -467,6 +581,10 @@
+                     self._enviar_operacao("CONSULTAR_CALIBRACAO")
+                 elif acao == "tara":
+                     self._enviar_operacao("TARA")
++                elif acao == "iniciar_ensaio":
++                    self._enviar_operacao("INICIAR", **argumento)
++                elif acao == "finalizar_ensaio":
++                    self._enviar_operacao("FINALIZAR")
+                 if self._serial is not None:
+                     # Uma leitura curta, mesmo em USB com fluxo fragmentado.
+                     tamanho = min(256, max(1, int(self._serial.in_waiting)))
+--- USB02/main.py
++++ USB03/main.py
+@@ -8,7 +8,6 @@
+ import queue
+ import traceback
+ from datetime import date
+-from time import perf_counter
+ from tkinter import font, ttk, messagebox
+ 
+ from calendario import Calendario
+@@ -19,10 +18,11 @@
+ from perfis_calibracao import BancoPerfis
+ from calibracao import AbaCalibracao
+ from log_erros import JanelaLog, RegistroErros, caminho_log_padrao
+-from comunicacao_usb import ComunicacaoUSB, FalhaUSB, listar_portas, permitir_operacao, validar_coeficiente
+-
+-
+-VERSAO = "06 / USB 02"
++from comunicacao_usb import ComunicacaoUSB, FalhaUSB, listar_portas, permitir_operacao, permitir_inicio, validar_coeficiente
++from aquisicao_usb import AmostrasAoVivo, validar_metadados, validar_encerramento
++
++
++VERSAO = "06 / USB 03"
+ 
+ 
+ def formatar_tempo(segundos):
+@@ -102,9 +102,12 @@
+         self.perfil_texto = tk.StringVar(self, value="Perfil na interface: nenhum")
+         self.tempo_texto = tk.StringVar(self, value="00:00.0")
+         self.feedback = tk.StringVar(self, value="Pronto.")
+-        self._inicio_cronometro = None
+-        self._tempo_decorrido = 0.0
+         self._cronometro_after = None
++        self._grafico_after = None
++        self.amostras_usb = AmostrasAoVivo()
++        self.usb_aquisicao_estado = "parado"
++        self.usb_ensaio_id = None
++        self.usb_ensaio_resumo = None
+         self._confirmacao_motor = None
+         self._resumo_compacto = None
+         self._calendario = None
+@@ -121,6 +124,8 @@
+         self.usb_status_real = None
+         self.usb_pronto = False
+         self.usb_operacao_pendente = None
++        self.usb_perfil_aplicado = None
++        self.usb_perfil_em_envio = None
+         self.usb_calibracao_texto = tk.StringVar(
+             self, value="Calibração ESP32: aguardando conexão. Valores locais não foram enviados.")
+         self._conexoes = {"USB": "desconectado", "LoRa": "desconectado"}
+@@ -148,6 +153,7 @@
+             self.banco_memoria = MemoriaDemonstracao([])
+             self.registrar_erro("Memória de demonstração", str(erro), traceback.format_exc())
+         self._criar_tela()
++        self._atualizar_controles_ensaio()
+         self.aplicar_tema()
+         self._posicionar_janela()
+         self.bind("<Configure>", self._ao_redimensionar)
+@@ -209,7 +215,7 @@
+         self.titulo.grid(row=0, column=0, sticky="w")
+         self.subtitulo = ttk.Label(
+             self.bloco_titulo,
+-            text="Sistema de ensaios · Demonstração",
++            text="Ensaios USB reais · Outras funções em demonstração",
+             style="Secundario.TLabel",
+         )
+         self.subtitulo.grid(row=1, column=0, sticky="w", pady=(5, 0))
+@@ -292,13 +298,13 @@
+         ttk.Separator(self.area_principal, style="Painel.TSeparator").grid(
+             row=1, column=0, sticky="ew", padx=16
+         )
+-        # Área vazia, sem gerar uma curva fictícia. O gráfico completo virá depois.
++        # Canvas reaproveitado para a curva real; sem gerar pontos artificiais.
+         self.canvas_grafico = tk.Canvas(
+             self.area_principal, width=1, height=1, bd=0, highlightthickness=0
+         )
+         self.canvas_grafico.grid(row=2, column=0, sticky="nsew", padx=16, pady=12)
+         self._aviso_grafico = self.canvas_grafico.create_text(
+-            0, 0, text="Empuxo (kgf) × tempo (s)\nNenhum dado para exibir",
++            0, 0, text="Leitura calculada × tempo do ESP32\nSem amostras USB (não calibradas)",
+             font=(self.fonte, 10), justify="center", tags=("estado_vazio",),
+         )
+         self.canvas_grafico.bind("<Configure>", self._posicionar_aviso_grafico)
+@@ -412,7 +418,7 @@
+         linha_execucao.columnconfigure((0, 1), weight=1, uniform="execucao")
+         self.botao_iniciar = ttk.Button(
+             linha_execucao, text="Iniciar teste", style="Primario.TButton",
+-            command=self._iniciar_teste,
++            command=self._iniciar_teste, state="disabled",
+         )
+         self.botao_iniciar.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+         self.botao_parar = ttk.Button(
+@@ -460,7 +466,7 @@
+         ttk.Separator(painel, style="Painel.TSeparator").grid(
+             row=22, column=0, sticky="ew", pady=16
+         )
+-        ttk.Label(painel, text="Conexão USB · Etapas 01–02", style="Secao.TLabel").grid(
++        ttk.Label(painel, text="Conexão USB · Etapas 01–03", style="Secao.TLabel").grid(
+             row=23, column=0, sticky="w", pady=(0, 8)
+         )
+         linha_porta = ttk.Frame(painel, style="Painel.TFrame")
+@@ -546,6 +552,7 @@
+         self.usb_pronto = False
+         self.usb_status_real = None
+         self._atualizar_controles_calibracao_usb()
++        self._atualizar_controles_ensaio()
+         self.comunicacao_usb.conectar(porta)
+ 
+     def _desconectar_usb(self):
+@@ -558,7 +565,8 @@
+         self.comunicacao_usb.consultar_status()
+ 
+     def _atualizar_controles_calibracao_usb(self):
+-        livre = self.usb_pronto and self.usb_operacao_pendente is None and not self.em_teste
++        livre = (self.usb_pronto and self.usb_operacao_pendente is None
++                 and self.usb_aquisicao_estado == "parado" and not self.em_teste)
+         disponivel = livre and isinstance(self.usb_status_real, dict)
+         status = self.usb_status_real if disponivel else None
+         motivo = permitir_operacao(status, "CONFIGURAR_CALIBRACAO") if status else "Não conectado"
+@@ -613,6 +621,8 @@
+         if not confirmar:
+             return
+         self.usb_operacao_pendente = "CONFIGURAR_CALIBRACAO"
++        self.usb_perfil_em_envio = perfil
++        self.usb_perfil_aplicado = None
+         self.usb_calibracao_texto.set("Enviando coeficiente; aguardando confirmação e STATUS do ESP32...")
+         self._atualizar_controles_calibracao_usb()
+         self.comunicacao_usb.configurar_calibracao(coeficiente)
+@@ -641,6 +651,68 @@
+         self.usb_calibracao_texto.set("Tara solicitada; aguardando confirmação terminal do ESP32...")
+         self._atualizar_controles_calibracao_usb()
+         self.comunicacao_usb.executar_tara()
++
++    def _atualizar_controles_ensaio(self):
++        pode_iniciar = (self.usb_pronto and self.usb_operacao_pendente is None
++                        and self.usb_aquisicao_estado == "parado"
++                        and permitir_inicio(self.usb_status_real) is None)
++        pode_finalizar = (self.usb_pronto and self.usb_operacao_pendente is None
++                          and self.usb_aquisicao_estado == "ativo")
++        self.botao_iniciar.state(["!disabled"] if pode_iniciar else ["disabled"])
++        self.botao_parar.state(["!disabled"] if pode_finalizar else ["disabled"])
++
++    def _estado_ensaio_incerto(self, motivo):
++        if self.usb_aquisicao_estado in ("solicitado", "preparando", "ativo", "finalizando", "incerto"):
++            self.usb_aquisicao_estado = "incerto"
++            self.em_teste = True  # bloqueia mudanças locais até nova confirmação do ESP32
++            self.status_teste.set("Estado desconhecido; consultar ESP32")
++            self.feedback.set(f"{motivo}. USB desconectado NÃO interrompe aquisição/LittleFS.")
++            self._atualizar_controles_ensaio()
++            self._atualizar_controles_calibracao_usb()
++
++    def _inicio_confirmado_usb(self, ensaio):
++        ensaio_id = ensaio.get("id")
++        if not isinstance(ensaio_id, str) or not ensaio_id:
++            return
++        if self.amostras_usb.ensaio_id != ensaio_id:
++            self.canvas_grafico.delete("dados")
++            self.canvas_grafico.itemconfigure(self._aviso_grafico, state="normal")
++            self.tempo_texto.set("00:00.0")
++        self.amostras_usb.selecionar(ensaio_id)
++        self.usb_ensaio_id = ensaio_id
++        self.usb_aquisicao_estado = "ativo"
++        self.em_teste = True
++        self.status_teste.set(f"Adquirindo: {ensaio_id}")
++        self.feedback.set(f"AQUISIÇÃO CONFIRMADA pelo ESP32. {len(self.amostras_usb.registros)} amostras USB recebidas.")
++        self.aba_calibracao.atualizar_acoes()
++        self._atualizar_controles_ensaio()
++        self._atualizar_controles_calibracao_usb()
++
++    def _encerramento_confirmado_usb(self, evento):
++        resumo = evento["ensaio"]
++        ident = resumo.get("id")
++        if ident != self.usb_ensaio_id:
++            self.registrar_erro("Aquisição USB", "Encerramento de ensaio inesperado; verifique STATUS", nivel="AVISO")
++            return
++        self.usb_ensaio_resumo = resumo
++        self.em_teste = False
++        self.usb_aquisicao_estado = "parado"
++        duracao = resumo.get("duracao_ms")
++        if type(duracao) is int and duracao >= 0:
++            self.tempo_texto.set(formatar_tempo(duracao / 1000))
++        gravadas = resumo.get("amostras")
++        recebidas = len(self.amostras_usb.registros)
++        aviso = f"Gravadas no ESP: {gravadas}; recebidas via USB: {recebidas}."
++        if evento["sucesso"]:
++            self.status_teste.set("Concluído (fechamento confirmado)")
++            self.feedback.set(f"Ensaio {ident} concluído. {aviso} Gravação preservada no ESP32.")
++        else:
++            self.status_teste.set("Falha/registro sem confirmação de fechamento")
++            self.feedback.set(f"Ensaio {ident}: {evento['detalhe']}. {aviso}")
++            self.registrar_erro("Aquisição USB", f"Ensaio {ident} sem confirmação de fechamento: {evento['detalhe']}")
++        self.aba_calibracao.atualizar_acoes()
++        self._atualizar_controles_ensaio()
++        self._atualizar_controles_calibracao_usb()
+ 
+     def _processar_eventos_usb(self):
+         """Único lugar que conecta notificações do worker aos widgets Tk."""
+@@ -652,9 +724,13 @@
+                 break
+             tipo = evento["tipo"]
+             if tipo == "conectando":
++                self._estado_ensaio_incerto("Nova identificação USB")
+                 self.usb_pronto = False
+                 self.usb_status_real = None
+                 self.usb_operacao_pendente = None
++                self.usb_perfil_aplicado = None
++                self.usb_perfil_em_envio = None
++                self._atualizar_controles_ensaio()
+                 self.usb_calibracao_texto.set("Aguardando STATUS após identificação USB...")
+                 self._atualizar_controles_calibracao_usb()
+                 self.atualizar_indicador_conexao("USB", "desconectado")
+@@ -673,8 +749,38 @@
+                 status, ident = evento["status"], evento["identidade"]
+                 self.usb_pronto = True
+                 self.usb_status_real = status
++                if self.usb_perfil_aplicado is not None:
++                    coef_atual = status.get("calibracao", {}).get("coeficiente")
++                    if (status.get("calibracao", {}).get("configurada") is not True
++                            or coef_atual != self.usb_perfil_aplicado.coeficiente):
++                        self.usb_perfil_aplicado = None
+                 self._atualizar_calibracao_usb(status)
++                # Somente STATUS/eventos confiáveis podem reconciliar a aquisição.
++                aquisicao = status.get("aquisicao", {})
++                if self.usb_aquisicao_estado in ("incerto", "finalizando") and isinstance(aquisicao, dict):
++                    resumo = status.get("ensaio", {})
++                    identificado = (isinstance(resumo, dict) and self.usb_ensaio_id is not None
++                                    and resumo.get("id") == self.usb_ensaio_id)
++                    if identificado and aquisicao.get("ativa") is True and resumo.get("iniciado") is True:
++                        self._inicio_confirmado_usb(resumo)
++                    elif identificado and aquisicao.get("preparando") is True:
++                        self.usb_aquisicao_estado = "preparando"
++                        self.em_teste = False
++                        self.status_teste.set("PREPARANDO no ESP32; aguarde confirmação")
++                    elif not aquisicao.get("ativa") and not aquisicao.get("preparando"):
++                        resumo = status.get("ensaio", {})
++                        if (isinstance(resumo, dict) and self.usb_ensaio_id is not None
++                                and resumo.get("id") == self.usb_ensaio_id
++                                and resumo.get("resultado") in ("CONCLUIDO", "FALHOU")):
++                            sucesso, detalhe = validar_encerramento(resumo)
++                            self._encerramento_confirmado_usb({"ensaio": resumo, "sucesso": sucesso,
++                                                               "detalhe": detalhe, "origem": "STATUS"})
++                        else:
++                            self.em_teste = False
++                            self.usb_aquisicao_estado = "parado"
++                            self.status_teste.set("ESP32 ocioso; verificar resultado anterior")
+                 self._atualizar_controles_calibracao_usb()
++                self._atualizar_controles_ensaio()
+                 self.atualizar_indicador_conexao("USB", "conectado")
+                 self.botao_status_usb.state(["!disabled"])
+                 self.usb_informacoes.set(
+@@ -686,7 +792,8 @@
+                     f"Tara: {'pronta' if status.get('tara', {}).get('pronta') else 'não pronta'} | "
+                     f"Calibração: {'pronta' if status.get('calibracao', {}).get('pronta_para_uso') else 'não pronta'}"
+                 )
+-                self.feedback.set(f"STATUS recebido de {evento['porta']}: {status['estado']}. Sem aquisição integrada.")
++                if self.usb_aquisicao_estado == "parado" and self.usb_ensaio_resumo is None:
++                    self.feedback.set(f"STATUS de {evento['porta']}: {status['estado']}. Início disponível apenas com calibração/tara válidas.")
+             elif tipo == "operacao_iniciada":
+                 self.feedback.set(f"{evento['comando']} enviado; aguardando ESP32 (ID {evento['id']}).")
+             elif tipo == "tara_aceita":
+@@ -695,26 +802,73 @@
+                 self.feedback.set("CONSULTAR_CALIBRACAO recebido; conferindo STATUS operacional.")
+             elif tipo == "operacao_resultado":
+                 resultado = evento["resultado"]
+-                self.feedback.set(f"{evento['comando']}: {resultado}. Conferindo STATUS...")
++                if evento["comando"] != "FINALIZAR" or self.usb_ensaio_resumo is None:
++                    self.feedback.set(f"{evento['comando']}: {resultado}. Conferindo STATUS...")
+                 if resultado != "concluido":
+-                    self.registrar_erro("Calibração USB", f"{evento['comando']}: {resultado}. {evento['descricao']}", nivel="AVISO")
++                    origem = "Aquisição USB" if evento["comando"] in ("INICIAR", "FINALIZAR") else "Calibração USB"
++                    self.registrar_erro(origem, f"{evento['comando']}: {resultado}. {evento['descricao']}", nivel="AVISO")
++                    if evento["comando"] == "INICIAR":
++                        self._estado_ensaio_incerto("INICIAR sem confirmação; aguardando STATUS")
+             elif tipo == "operacao_reconciliada":
++                if evento["comando"] == "CONFIGURAR_CALIBRACAO":
++                    p = self.usb_perfil_em_envio
++                    cal = evento.get("status", {}).get("calibracao", {})
++                    if (evento["resultado"] == "concluido" and p is not None
++                            and isinstance(cal, dict) and cal.get("configurada") is True
++                            and cal.get("coeficiente") == p.coeficiente):
++                        self.usb_perfil_aplicado = p
++                    self.usb_perfil_em_envio = None
+                 self.usb_operacao_pendente = None
+                 self._atualizar_controles_calibracao_usb()
+                 resultado = evento["resultado"]
+-                if resultado == "concluido":
+-                    self.feedback.set(f"{evento['comando']} confirmado pelo ESP32; estado atualizado por STATUS.")
+-                else:
+-                    self.feedback.set(f"{evento['comando']}: {resultado}. Consulte log e estado atual do ESP32.")
++                if evento["comando"] != "FINALIZAR" or self.usb_ensaio_resumo is None:
++                    if resultado == "concluido":
++                        self.feedback.set(f"{evento['comando']} confirmado pelo ESP32; estado atualizado por STATUS.")
++                    else:
++                        self.feedback.set(f"{evento['comando']}: {resultado}. Consulte log e estado atual do ESP32.")
+             elif tipo == "operacao_bloqueada":
++                if evento["comando"] == "CONFIGURAR_CALIBRACAO":
++                    self.usb_perfil_em_envio = None
++                if evento["comando"] == "INICIAR":
++                    self.usb_aquisicao_estado = "parado"
++                if evento["comando"] == "FINALIZAR":
++                    self.usb_aquisicao_estado = "ativo"
++                self._atualizar_controles_ensaio()
+                 self.usb_operacao_pendente = None
+                 self._atualizar_controles_calibracao_usb()
+                 self.feedback.set(f"{evento['comando']} não enviado: {evento['motivo']}")
+-                self.registrar_erro("Calibração USB", f"Bloqueado: {evento['motivo']}", nivel="AVISO")
++                self.registrar_erro("USB", f"{evento['comando']} bloqueado: {evento['motivo']}", nivel="AVISO")
+             elif tipo == "operacao_interrompida":
++                if evento["comando"] in ("INICIAR", "FINALIZAR"):
++                    self._estado_ensaio_incerto("Operação de aquisição interrompida")
+                 self.usb_operacao_pendente = None
+                 self._atualizar_controles_calibracao_usb()
+                 self.registrar_erro("Calibração USB", f"{evento['comando']} interrompido: {evento['motivo']}", nivel="AVISO")
++            elif tipo == "inicio_aceito":
++                if isinstance(evento["ensaio"].get("id"), str) and not self.usb_ensaio_id:
++                    self.usb_ensaio_id = evento["ensaio"]["id"]
++                if self.usb_aquisicao_estado not in ("ativo", "finalizando", "parado"):
++                    self.usb_aquisicao_estado = "preparando"
++                    self.status_teste.set("PREPARANDO: aguardando primeira amostra gravada")
++                    self.feedback.set("INICIAR aceito; aguardando AQUISICAO_INICIADA ou STATUS.")
++                    self._atualizar_controles_ensaio()
++            elif tipo == "ensaio_preparando":
++                if isinstance(evento["ensaio"].get("id"), str):
++                    self.usb_ensaio_id = evento["ensaio"]["id"]
++                self.usb_aquisicao_estado = "preparando"
++                self.em_teste = False
++                self.status_teste.set("PREPARANDO no ESP32")
++                self._atualizar_controles_ensaio()
++            elif tipo == "ensaio_iniciado":
++                self._inicio_confirmado_usb(evento["ensaio"])
++            elif tipo == "amostra_usb":
++                if self.usb_aquisicao_estado == "ativo" and self.amostras_usb.adicionar(evento["mensagem"]):
++                    self.tempo_texto.set(formatar_tempo(self.amostras_usb.ultimo_tempo_ms / 1000))
++                    self._agendar_grafico_usb()
++            elif tipo == "ensaio_encerrado":
++                self._encerramento_confirmado_usb(evento)
++            elif tipo == "ensaio_incerto":
++                self._estado_ensaio_incerto(evento["motivo"])
+             elif tipo == "aviso":
+                 self.registrar_erro("USB/JSON", evento["mensagem"], nivel="AVISO")
+             elif tipo == "erro_esp":
+@@ -725,9 +879,12 @@
+                 self.feedback.set(f"Falha USB: {evento['mensagem']}")
+                 self.usb_informacoes.set(f"Falha USB: {evento['mensagem']}")
+             elif tipo == "desconectado":
++                self._estado_ensaio_incerto("USB desconectado")
+                 self.usb_pronto = False
+                 self.usb_status_real = None
+                 self.usb_operacao_pendente = None
++                self.usb_perfil_aplicado = None
++                self.usb_perfil_em_envio = None
+                 self.usb_calibracao_texto.set("ESP32 desconectado; estado de calibração/tara desconhecido.")
+                 self._atualizar_controles_calibracao_usb()
+                 self.atualizar_indicador_conexao("USB", "erro" if evento["falha"] else "desconectado")
+@@ -738,7 +895,7 @@
+                 self.seletor_usb.state(["!disabled", "readonly"])
+                 if not evento["falha"]:
+                     self.usb_informacoes.set("USB desconectado.")
+-            # Eventos de aquisição recebidos não ativam funcionalidades USB 03.
++                self._atualizar_controles_ensaio()
+         self._usb_after = self.after(100, self._processar_eventos_usb)
+ 
+     def abrir_calibracao(self, editor=False):
+@@ -792,51 +949,116 @@
+         self.data_texto.set(f"{valor:%d/%m/%Y}")
+ 
+     def _iniciar_teste(self):
+-        """Muda somente o estado visual; não inicia aquisição no ESP32."""
+-        if self.em_teste:
+-            return
+-        self.em_teste = True
+-        self._tempo_decorrido = 0.0
+-        self._inicio_cronometro = perf_counter()
++        if (not self.usb_pronto or self.usb_aquisicao_estado != "parado"
++                or self.usb_operacao_pendente is not None):
++            self.feedback.set("Aguarde USB e STATUS; não há condição de iniciar.")
++            return
++        motivo = permitir_inicio(self.usb_status_real)
++        if motivo:
++            self.feedback.set(motivo)
++            return
++        perfil = self.usb_perfil_aplicado
++        campos = {
++            "nome": self.nome_teste.get().strip(),
++            "data": self.data_teste.isoformat(),
++            "observacoes": self.observacoes.get("1.0", "end-1c"),
++            "celula_id": perfil.celula if perfil else "",
++            "perfil_id": perfil.identificador if perfil else "",
++        }
++        try:
++            metadados = validar_metadados(campos)
++        except ValueError as erro:
++            self.feedback.set(f"INICIAR não enviado: {erro}")
++            self.registrar_erro("Aquisição USB", str(erro), nivel="AVISO")
++            return
++        if not messagebox.askyesno(
++            "Iniciar ensaio no ESP32",
++            "O ESP32 gravará as amostras no LittleFS independente da conexão USB.\n"
++            "O coeficiente pode ser apenas provisório e NÃO representa calibração metrológica.\n"
++            "Perfil não confirmado neste boot será omitido dos metadados.\n\n"
++            "Confirma ensaio benigno sem motor ou ignição conectados?", parent=self):
++            return
++        self.usb_aquisicao_estado = "solicitado"
++        self.usb_ensaio_resumo = None
++        self.usb_ensaio_id = None
+         self.tempo_texto.set("00:00.0")
+-        self.status_teste.set("Teste em andamento")
+-        self.botao_iniciar.state(["disabled"])
+-        self.botao_parar.state(["!disabled"])
+-        self.feedback.set("Teste iniciado em demonstração.")
+-        self._atualizar_cronometro()
+-        self.aba_calibracao.atualizar_acoes()
++        self.status_teste.set("INICIAR enviado; aguardando confirmação")
++        self.feedback.set("Aguardando aceitação e primeira amostra gravada pelo ESP32.")
++        self._atualizar_controles_ensaio()
+         self._atualizar_controles_calibracao_usb()
++        self.comunicacao_usb.iniciar_ensaio(metadados)
+ 
+     def _parar_teste(self):
+-        if not self.em_teste:
+-            return
+-        self._tempo_decorrido = perf_counter() - self._inicio_cronometro
+-        self.em_teste = False
+-        self._inicio_cronometro = None
+-        if self._cronometro_after is not None:
+-            self.after_cancel(self._cronometro_after)
+-            self._cronometro_after = None
+-        self.tempo_texto.set(formatar_tempo(self._tempo_decorrido))
+-        self.status_teste.set("Teste encerrado")
+-        self.botao_iniciar.state(["!disabled"])
+-        self.botao_parar.state(["disabled"])
+-        self.feedback.set("Teste encerrado. Tempo final mantido no cronômetro.")
+-        self.aba_calibracao.atualizar_acoes()
+-        self._atualizar_controles_calibracao_usb()
++        if not self.usb_pronto or self.usb_aquisicao_estado != "ativo":
++            return
++        self.usb_aquisicao_estado = "finalizando"
++        self.status_teste.set("FINALIZAR solicitado; aguardando fechamento ESP32")
++        self.feedback.set("Aguardando ENSAIO_ENCERRADO e fechamento_confirmado; gravação segue no ESP32.")
++        self._atualizar_controles_ensaio()
++        self.comunicacao_usb.finalizar_ensaio()
+ 
+     def _atualizar_cronometro(self):
+-        self._cronometro_after = None
+-        if not self.em_teste:
+-            return
+-        self._tempo_decorrido = perf_counter() - self._inicio_cronometro
+-        self.tempo_texto.set(formatar_tempo(self._tempo_decorrido))
+-        self._cronometro_after = self.after(100, self._atualizar_cronometro)
++        """USB 03: exibe apenas tempo real informado no protocolo, sem relógio simulado."""
++        self.tempo_texto.set(formatar_tempo(self.amostras_usb.ultimo_tempo_ms / 1000))
++
++    def _agendar_grafico_usb(self):
++        if self._grafico_after is None:
++            self._grafico_after = self.after(180, self._desenhar_grafico_usb)
++
++    def _desenhar_grafico_usb(self):
++        self._grafico_after = None
++        canvas = self.canvas_grafico
++        canvas.delete("dados")
++        pontos = self.amostras_usb.pontos_para_grafico()
++        if not pontos:
++            canvas.itemconfigure(self._aviso_grafico, state="normal")
++            return
++        canvas.itemconfigure(self._aviso_grafico, state="hidden")
++        largura, altura = canvas.winfo_width(), canvas.winfo_height()
++        if largura < 150 or altura < 100:
++            return
++        c = self.cores
++        esquerda, direita, topo, base = 58, largura - 18, 35, altura - 38
++        tmax = max(1, max(t for t, _ in pontos))
++        ymin = min(0, *(v for _, v in pontos))
++        ymax = max(0, *(v for _, v in pontos))
++        margem = max(1, (ymax - ymin) * 0.15)
++        ymin -= margem
++        ymax += margem
++        def xy(p):
++            t, valor = p
++            return (esquerda + (direita - esquerda) * t / tmax,
++                    base - (base - topo) * (valor - ymin) / (ymax - ymin))
++        for n in range(5):
++            fracao = n / 4
++            y = topo + fracao * (base - topo)
++            v = ymax - fracao * (ymax - ymin)
++            canvas.create_line(esquerda, y, direita, y, fill=c["borda"], tags="dados")
++            canvas.create_text(esquerda - 5, y, text=f"{v:.2g}", anchor="e", fill=c["secundario"],
++                               font=(self.fonte, 8), tags="dados")
++            t = fracao * tmax
++            x = esquerda + fracao * (direita - esquerda)
++            canvas.create_text(x, base + 12, text=f"{t:.1f}", fill=c["secundario"],
++                               font=(self.fonte, 8), tags="dados")
++        canvas.create_text(esquerda, 13, text="Leituras do ESP (kgf NÃO calibrado)", anchor="w",
++                           fill=c["motor"], font=(self.fonte, 9, "bold"), tags="dados")
++        canvas.create_text(direita, altura - 8, text="Tempo ESP32 (s)", anchor="e",
++                           fill=c["secundario"], font=(self.fonte, 8), tags="dados")
++        coords = [valor for ponto in pontos for valor in xy(ponto)]
++        if len(coords) >= 4:
++            canvas.create_line(*coords, fill=c["curva"], width=2, tags="dados")
++        else:
++            x, y = coords
++            canvas.create_oval(x-3, y-3, x+3, y+3, fill=c["curva"], outline="", tags="dados")
+ 
+     def _limpar_grafico(self):
+-        """Limpa apenas os itens visuais, sem alterar nome, data, notas ou tempo."""
++        """Remove apenas o desenho; não interfere no firmware nem nos arquivos."""
++        if self.usb_aquisicao_estado != "parado":
++            self.feedback.set("Não limpe o gráfico durante uma aquisição em andamento.")
++            return
+         self.canvas_grafico.delete("dados")
+         self.canvas_grafico.itemconfigure(self._aviso_grafico, state="normal")
+-        self.feedback.set("Visualização do gráfico limpa.")
++        self.feedback.set("Visualização limpa; ensaios no ESP32 permanecem intactos.")
+ 
+     def _solicitar_inicio_motor(self):
+         if self._confirmacao_motor is not None and self._confirmacao_motor.winfo_exists():
+@@ -938,6 +1160,8 @@
+         self._estilizar_painel(cores)
+         self.canvas_grafico.configure(background=cores["superficie"])
+         self.canvas_grafico.itemconfigure(self._aviso_grafico, fill=cores["secundario"])
++        if self.amostras_usb.registros:
++            self._agendar_grafico_usb()
+         self.estilo.configure(
+             "Bancada.TNotebook", background=cores["fundo"], borderwidth=0,
+             bordercolor=cores["borda"], lightcolor=cores["borda"], darkcolor=cores["borda"],
+@@ -1133,11 +1357,20 @@
+         self.rotulo_feedback.configure(wraplength=max(80, disponivel))
+ 
+     def _fechar(self):
++        if self.usb_aquisicao_estado in ("solicitado", "preparando", "ativo", "finalizando", "incerto"):
++            if not messagebox.askyesno(
++                "Fechar interface durante ensaio",
++                "O estado da aquisição não está confirmado como encerrado.\n"
++                "Fechar esta janela NÃO envia FINALIZAR e NÃO interrompe o LittleFS no ESP32.\n\n"
++                "Deseja realmente fechar sem confirmar o encerramento?", parent=self):
++                return
+         self.aba_calibracao.confirmar_saida(self._encerrar)
+ 
+     def _encerrar(self):
+         if self._cronometro_after is not None:
+             self.after_cancel(self._cronometro_after)
++        if self._grafico_after is not None:
++            self.after_cancel(self._grafico_after)
+         if self._ajuste_pendente is not None:
+             self.after_cancel(self._ajuste_pendente)
+         if self._log_after is not None:
+--- USB02/test_gui_usb02.py
++++ USB03/test_gui_usb02.py
+@@ -79,14 +79,20 @@
+         self.assertIn("disabled", self.app.botao_tara.state())
+         self.assertIn("desconectado", self.app.usb_calibracao_texto.get())
+ 
+-    def test_botoes_bloqueados_durante_ensaio_demonstrativo(self):
++    def test_botoes_bloqueados_durante_estado_real_de_ensaio(self):
+         self.conectar()
+         self.falsa.configurada = True
+         self.app._consultar_status_usb()
+         self.aguardar(lambda: self.app.usb_status_real["calibracao"]["configurada"])
+-        self.app._iniciar_teste()
++        # USB 03 removeu o início demonstrativo: verificar bloqueio pelo estado
++        # confirmado sem enviar qualquer comando de aquisição nesse teste USB 02.
++        self.app.em_teste = True
++        self.app.usb_aquisicao_estado = "ativo"
++        self.app._atualizar_controles_calibracao_usb()
+         self.assertIn("disabled", self.app.botao_tara.state())
+-        self.app._parar_teste()
++        self.app.em_teste = False
++        self.app.usb_aquisicao_estado = "parado"
++        self.app._atualizar_controles_calibracao_usb()
+         self.assertNotIn("disabled", self.app.botao_tara.state())
+ 
+ 

@@ -1,0 +1,21 @@
+test_apenas_um_ramo_consume_conversao (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_apenas_um_ramo_consume_conversao) ... ok
+test_cabecalhos_armazenamento_radio_imutaveis (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_cabecalhos_armazenamento_radio_imutaveis) ... ok
+test_captura_nao_emite_amostra_de_ensaio (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_captura_nao_emite_amostra_de_ensaio) ... ok
+test_comandos_exatamente_os_autorizados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_comandos_exatamente_os_autorizados) ... ok
+test_formato_documento_imutavel (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_formato_documento_imutavel) ... ok
+test_limite_json_ilustrativo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_limite_json_ilustrativo) ... ok
+test_pinos_inalterados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_pinos_inalterados) ... ok
+test_protecao_retencao_terminais (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_protecao_retencao_terminais) ... ok
+test_protocolo_lora_documento_imutavel (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_protocolo_lora_documento_imutavel) ... ok
+test_quantidade_limites_tempo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_quantidade_limites_tempo) ... ok
+test_retentativa_e_identidade (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_retentativa_e_identidade) ... ok
+test_sem_persistencia_nas_novas_rotinas (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_sem_persistencia_nas_novas_rotinas) ... ok
+test_testes_legados_preservados (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_testes_legados_preservados) ... ok
+test_versao_experimental_e_protocolo (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_versao_experimental_e_protocolo) ... ok
+test_zip_origem_hash_conferido (validacao_nativa.test_cal01b_static.EstaticosCAL01B.test_zip_origem_hash_conferido) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.009s
+
+OK
+Exemplo JSON Python maximo: 914 bytes (NAO ArduinoJson)

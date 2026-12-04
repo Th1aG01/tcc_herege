@@ -1,0 +1,94 @@
+--- USB05_v012/main.py
++++ USB06_v010/main.py
+@@ -23,7 +23,7 @@
+ from aquisicao_usb import AmostrasAoVivo, validar_metadados, validar_encerramento
+ 
+ 
+-VERSAO = "06 / USB 05 v0.1.2"
++VERSAO = "06 / USB 06 v0.1.0"
+ 
+ 
+ def formatar_tempo(segundos):
+@@ -458,12 +458,12 @@
+         )
+         self.botao_limpar.grid(row=16, column=0, sticky="ew", pady=(0, 8))
+         self.botao_salvar = ttk.Button(
+-            painel, text="Salvar teste", style="Acao.TButton",
++            painel, text="Salvar teste (demonstração)", style="Acao.TButton",
+             command=lambda: self._mostrar_previa("Salvar teste"),
+         )
+         self.botao_salvar.grid(row=17, column=0, sticky="ew", pady=(0, 8))
+         self.botao_lora = ttk.Button(
+-            painel, text="Transmitir por LoRa", style="Acao.TButton",
++            painel, text="Transmitir por LoRa (demonstração)", style="Acao.TButton",
+             command=lambda: self._mostrar_previa("Transmitir por LoRa"),
+         )
+         self.botao_lora.grid(row=18, column=0, sticky="ew")
+--- USB05_v012/memoria_usb.py
++++ USB06_v010/memoria_usb.py
+@@ -22,6 +22,7 @@
+         self._retorno_exportacao = Queue()
+         self.pronto = False
+         self._id_selecionado = None
++        self._detalhes_obsoletos = False
+         self.estado = tk.StringVar(self, value="Conecte o ESP32 e consulte a memória. Somente leitura.")
+         self.espaco = tk.StringVar(self, value="LittleFS: espaço ainda não consultado")
+         self.metadados = tk.StringVar(self, value="Selecione um ensaio para consultar os metadados.")
+@@ -187,6 +188,7 @@
+         self.itens.clear()
+         self.tabela.delete(*self.tabela.get_children())
+         self._id_selecionado = None
++        self._detalhes_obsoletos = False
+         self.detalhe = None
+         if self.recuperacao is None or not self.recuperacao.concluida:
+             self.recuperacao = None
+@@ -298,6 +300,13 @@
+             self.estado.set("ESPACO confirmado pelo ESP32.")
+             self.busy = False
+         elif tipo == "catalogo_detalhes":
++            # A seleção continua acessível durante a consulta assíncrona.
++            # Uma resposta antiga não pode aparecer como metadados do novo ensaio.
++            if evento["detalhe"].get("ensaio_id") != self._selecionado():
++                self.estado.set("Seleção alterada durante a consulta; detalhes antigos ignorados.")
++                self._detalhes_obsoletos = True
++                return
++            self._detalhes_obsoletos = False
+             self.detalhe = evento["detalhe"]
+             self.visualizacao.select(self.pagina_informacoes)
+             d = self.detalhe
+@@ -314,9 +323,20 @@
+         elif tipo == "catalogo_detalhes_fim":
+             self.detalhes_finalizados()
+         elif tipo == "recuperacao_progresso":
+-            self.estado.set(f"Recuperação: {evento['recebidas']}/{evento['total']} slots; "
+-                            f"{evento['invalidas']} inválido(s) reportado(s).")
++            if evento["ensaio_id"] == self._selecionado():
++                self.estado.set(f"Recuperação: {evento['recebidas']}/{evento['total']} slots; "
++                                f"{evento['invalidas']} inválido(s) reportado(s).")
+         elif tipo == "recuperacao_concluida":
++            if evento["recuperacao"].id != self._selecionado():
++                # O usuário pode selecionar outro ensaio enquanto os blocos chegam.
++                # Nunca liberar exportação de A quando a tela aponta para B.
++                self.recuperacao = None
++                self._limpar_amostras()
++                self.busy = False
++                self.estado.set("Seleção alterada durante a recuperação; resultado antigo descartado. "
++                                "Selecione e recupere novamente o ensaio desejado.")
++                self._atualizar_botoes()
++                return
+             self.recuperacao = evento["recuperacao"]
+             self._mostrar_registros()
+             self.visualizacao.select(self.pagina_amostras)
+@@ -333,7 +353,11 @@
+ 
+     def detalhes_finalizados(self):
+         self.busy = False
+-        self.estado.set("Detalhes consultados; nenhum dado foi modificado.")
++        if getattr(self, "_detalhes_obsoletos", False):
++            self.estado.set("Seleção alterada durante a consulta; selecione e consulte novamente.")
++            self._detalhes_obsoletos = False
++        else:
++            self.estado.set("Detalhes consultados; nenhum dado foi modificado.")
+         self._atualizar_botoes()
+ 
+     def _mostrar_registros(self):
